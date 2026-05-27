@@ -76,8 +76,9 @@ function normalizeStatus(
       return 'Pending'
     case 'REJECTED':
     case 'DISABLED':
-    case 'PAUSED':
       return 'Rejected'
+    case 'PAUSED':
+      return 'Pending'
     default:
       return 'Draft'
   }

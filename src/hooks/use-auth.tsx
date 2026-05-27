@@ -81,12 +81,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         .maybeSingle();
 
       if (error) {
-        console.error("[AuthProvider] fetchProfile error:", {
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-          code: error.code,
-        });
+        // Log as individual args so the values are always visible,
+        // even when the PostgREST error object has non-enumerable props
+        // that cause a spread like `{ ...error }` to print as `{}`.
+        console.error(
+          "[AuthProvider] fetchProfile error — code:",
+          error.code,
+          "| message:",
+          error.message,
+          "| details:",
+          error.details,
+          "| hint:",
+          error.hint,
+        );
         return;
       }
 

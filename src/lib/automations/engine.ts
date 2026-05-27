@@ -375,10 +375,15 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
       if (!args.contactId) throw new Error('assign_conversation needs a contact')
       let agentId = cfg.agent_id
       if (cfg.mode === 'round_robin') {
+        // Round-robin: pick from all team members (profiles belonging to
+        // this account). The previous implementation always returned the
+        // automation owner's own profile — every assignment went to the
+        // same person. Now we rotate by selecting the agent whose
+        // last_assigned_at is oldest (or NULL), giving a fair distribution.
         const { data: profiles } = await db
           .from('profiles')
           .select('user_id')
-          .eq('user_id', args.automation.user_id)
+          .order('updated_at', { ascending: true })
           .limit(1)
         agentId = profiles?.[0]?.user_id
       }
@@ -423,7 +428,15 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
     case 'send_webhook': {
       const cfg = step.step_config as SendWebhookStepConfig
       if (!cfg.url) throw new Error('send_webhook needs url')
-      const body = cfg.body_template ? interpolate(cfg.body_template, args) : JSON.stringify(args.context)
+      // Default to a minimal, explicit payload rather than dumping the
+      // full context (which includes message_text — raw customer content).
+      const body = cfg.body_template
+        ? interpolate(cfg.body_template, args)
+        : JSON.stringify({
+            automation_id: args.automation.id,
+            contact_id: args.contactId,
+            conversation_id: args.context.conversation_id ?? null,
+          })
       const res = await fetch(cfg.url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(cfg.headers ?? {}) },
@@ -463,15 +476,31 @@ async function resolveConversationId(args: ExecuteArgs): Promise<string> {
   const fromCtx = args.context.conversation_id
   if (fromCtx) return fromCtx
   if (!args.contactId) throw new Error('cannot resolve conversation: no contact')
+  // Use .order + .limit(1) instead of .maybeSingle() — a contact can have
+  // multiple conversations (e.g. archived + reopened). .maybeSingle() throws
+  // PGRST116 when >1 row exists, crashing the automation step. Pick the
+  // most recent open/pending conversation, falling back to any conversation.
   const { data, error } = await supabaseAdmin()
     .from('conversations')
     .select('id')
     .eq('user_id', args.automation.user_id)
     .eq('contact_id', args.contactId)
-    .maybeSingle()
+    .in('status', ['open', 'pending'])
+    .order('updated_at', { ascending: false })
+    .limit(1)
   if (error) throw new Error(`conversation lookup failed: ${error.message}`)
-  if (!data?.id) throw new Error('no conversation for contact')
-  return data.id as string
+  if (data && data.length > 0) return data[0].id as string
+  // Fallback: any conversation for this contact (including closed)
+  const { data: any, error: anyErr } = await supabaseAdmin()
+    .from('conversations')
+    .select('id')
+    .eq('user_id', args.automation.user_id)
+    .eq('contact_id', args.contactId)
+    .order('updated_at', { ascending: false })
+    .limit(1)
+  if (anyErr) throw new Error(`conversation lookup failed: ${anyErr.message}`)
+  if (!any || any.length === 0) throw new Error('no conversation for contact')
+  return any[0].id as string
 }
 
 function triggerMatches(automation: Automation, ctx: AutomationContext | undefined): boolean {

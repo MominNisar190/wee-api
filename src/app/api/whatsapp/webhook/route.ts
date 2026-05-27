@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
-import { normalizePhone, phonesMatch } from '@/lib/whatsapp/phone-utils'
+import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import { verifyMetaWebhookSignature } from '@/lib/whatsapp/webhook-signature'
 import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
@@ -245,7 +245,12 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
 
       for (let i = 0; i < value.messages.length; i++) {
         const message = value.messages[i]
-        const contact = value.contacts[i] || value.contacts[0]
+        // Meta's `contacts` array is a deduplicated sender list — it is
+        // NOT guaranteed to be index-aligned with `messages`. Look up the
+        // sender by wa_id (== message.from) instead of assuming [i] matches.
+        const contact =
+          value.contacts.find((c) => c.wa_id === message.from) ??
+          value.contacts[0]
 
         await processMessage(
           message,
@@ -306,15 +311,34 @@ async function handleStatusUpdate(status: {
   timestamp: string
   recipient_id: string
 }) {
-  // 1) Mirror onto messages (legacy behavior) — Meta's status values
-  //    already match the CHECK constraint on messages.status.
-  const { error: msgErr } = await supabaseAdmin()
+  // 1) Mirror onto messages — apply the same forward-only guard used for
+  //    broadcast_recipients so a late 'failed' event can't regress a
+  //    'read' message back to 'failed'.
+  const { data: existingMsg } = await supabaseAdmin()
     .from('messages')
-    .update({ status: status.status })
+    .select('status')
     .eq('message_id', status.id)
+    .maybeSingle()
 
-  if (msgErr) {
-    console.error('Error updating message status:', msgErr)
+  if (existingMsg) {
+    const MESSAGE_LADDER = ['sending', 'sent', 'delivered', 'read', 'failed']
+    const curIdx = MESSAGE_LADDER.indexOf(existingMsg.status)
+    const newIdx = MESSAGE_LADDER.indexOf(status.status)
+    // Only allow forward moves on the ladder; 'failed' only from early states
+    const allowUpdate =
+      status.status === 'failed'
+        ? existingMsg.status === 'sending' || existingMsg.status === 'sent'
+        : newIdx > curIdx && newIdx >= 0
+
+    if (allowUpdate) {
+      const { error: msgErr } = await supabaseAdmin()
+        .from('messages')
+        .update({ status: status.status })
+        .eq('message_id', status.id)
+      if (msgErr) {
+        console.error('Error updating message status:', msgErr)
+      }
+    }
   }
 
   // 2) Mirror onto broadcast_recipients via whatsapp_message_id
@@ -580,16 +604,26 @@ async function processMessage(
     return
   }
 
-  // Update conversation
+  // Update conversation — use SQL-level increment for unread_count to
+  // avoid a read-modify-write race when two messages arrive simultaneously.
   const { error: convError } = await supabaseAdmin()
     .from('conversations')
     .update({
       last_message_text: contentText || `[${message.type}]`,
       last_message_at: new Date().toISOString(),
-      unread_count: (conversation.unread_count || 0) + 1,
       updated_at: new Date().toISOString(),
     })
     .eq('id', conversation.id)
+
+  if (convError) {
+    console.error('Error updating conversation:', convError)
+  }
+
+  // Atomic increment — avoids the race where two concurrent messages
+  // both read unread_count=N and both write N+1 instead of N+2.
+  await supabaseAdmin().rpc('increment_conversation_unread', {
+    p_conversation_id: conversation.id,
+  })
 
   if (convError) {
     console.error('Error updating conversation:', convError)
@@ -838,19 +872,37 @@ async function findOrCreateContact(
   phone: string,
   name: string
 ): Promise<ContactOutcome | null> {
-  // Look up existing contacts for this user
-  const { data: contacts, error: contactsError } = await supabaseAdmin()
+  // DB-side lookup by exact phone first (fast, indexed). If that misses,
+  // fall back to a last-10-digits suffix match to handle trunk-prefix
+  // variants (e.g. +1234567890 vs 1234567890). This avoids the previous
+  // full-table-scan pattern that fetched ALL contacts into JS memory.
+  const { data: exactMatch, error: exactErr } = await supabaseAdmin()
     .from('contacts')
     .select('*')
     .eq('user_id', userId)
+    .eq('phone', phone)
+    .maybeSingle()
 
-  if (contactsError) {
-    console.error('Error fetching contacts:', contactsError)
+  if (exactErr) {
+    console.error('Error fetching contact by phone:', exactErr)
     return null
   }
 
-  // Use phonesMatch for flexible matching
-  const existingContact = contacts?.find((c: ContactRow) => phonesMatch(c.phone, phone))
+  let existingContact: ContactRow | null = exactMatch ?? null
+
+  if (!existingContact) {
+    // Suffix match — last 10 digits, handles country-code variants.
+    const suffix = phone.replace(/\D/g, '').slice(-10)
+    if (suffix.length >= 7) {
+      const { data: suffixMatches } = await supabaseAdmin()
+        .from('contacts')
+        .select('*')
+        .eq('user_id', userId)
+        .ilike('phone', `%${suffix}`)
+        .limit(1)
+      existingContact = suffixMatches?.[0] ?? null
+    }
+  }
 
   if (existingContact) {
     // Update name if it changed
