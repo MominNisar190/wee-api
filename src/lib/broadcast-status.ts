@@ -25,6 +25,11 @@ export const broadcastStatusConfig: Record<BroadcastStatus, StatusDisplay> = {
     label: "Draft",
     classes: "bg-slate-500/10 text-slate-400 border-slate-500/20",
   },
+  queued: {
+    label: "Queued",
+    classes: "bg-blue-500/10 text-blue-400 border-blue-500/20",
+    pulse: true,
+  },
   scheduled: {
     label: "Scheduled",
     classes: "bg-blue-500/10 text-blue-400 border-blue-500/20",
@@ -32,6 +37,11 @@ export const broadcastStatusConfig: Record<BroadcastStatus, StatusDisplay> = {
   sending: {
     label: "Sending",
     classes: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20",
+    pulse: true,
+  },
+  paused: {
+    label: "Paused",
+    classes: "bg-orange-500/10 text-orange-400 border-orange-500/20",
     pulse: true,
   },
   sent: {

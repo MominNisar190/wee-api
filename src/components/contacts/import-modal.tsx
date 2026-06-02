@@ -32,14 +32,29 @@ function parseCSV(text: string): ParsedRow[] {
   if (lines.length < 2) return [];
 
   const headerLine = lines[0];
-  const headers = headerLine.split(',').map((h) => h.trim().toLowerCase().replace(/["']/g, ''));
+  const headers = headerLine.split(',').map((h) =>
+    h.trim().toLowerCase().replace(/["'\s]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '')
+  );
 
-  const phoneIdx = headers.indexOf('phone');
+  // Accept multiple column name variants
+  const findCol = (...names: string[]) => {
+    for (const name of names) {
+      const idx = headers.indexOf(name)
+      if (idx !== -1) return idx
+    }
+    return -1
+  }
+
+  const phoneIdx   = findCol('mobile_number', 'phone', 'mobile', 'number', 'phone_number', 'contact_number')
+  const firstIdx   = findCol('first_name', 'firstname', 'first')
+  const lastIdx    = findCol('last_name', 'lastname', 'last')
+  const nameIdx    = findCol('name', 'full_name', 'fullname', 'contact_name')
+  const emailIdx   = findCol('email', 'email_address')
+  const companyIdx = findCol('company', 'company_name', 'organization')
+  const langIdx    = findCol('language_code', 'language', 'lang')
+  const countryIdx = findCol('country', 'country_code')
+
   if (phoneIdx === -1) return [];
-
-  const nameIdx = headers.indexOf('name');
-  const emailIdx = headers.indexOf('email');
-  const companyIdx = headers.indexOf('company');
 
   const rows: ParsedRow[] = [];
   for (let i = 1; i < lines.length; i++) {
@@ -65,12 +80,17 @@ function parseCSV(text: string): ParsedRow[] {
     const phone = values[phoneIdx]?.replace(/["']/g, '').trim();
     if (!phone) continue;
 
+    // Build name: prefer dedicated name col, else join first+last
+    const firstName = firstIdx >= 0 ? values[firstIdx]?.replace(/["']/g, '').trim() : undefined
+    const lastName  = lastIdx  >= 0 ? values[lastIdx]?.replace(/["']/g, '').trim()  : undefined
+    const fullName  = nameIdx  >= 0 ? values[nameIdx]?.replace(/["']/g, '').trim()  : undefined
+    const name = fullName || [firstName, lastName].filter(Boolean).join(' ') || undefined
+
     rows.push({
       phone,
-      name: nameIdx >= 0 ? values[nameIdx]?.replace(/["']/g, '').trim() || undefined : undefined,
-      email: emailIdx >= 0 ? values[emailIdx]?.replace(/["']/g, '').trim() || undefined : undefined,
-      company:
-        companyIdx >= 0 ? values[companyIdx]?.replace(/["']/g, '').trim() || undefined : undefined,
+      name: name || undefined,
+      email:   emailIdx   >= 0 ? values[emailIdx]?.replace(/["']/g, '').trim()   || undefined : undefined,
+      company: companyIdx >= 0 ? values[companyIdx]?.replace(/["']/g, '').trim() || undefined : undefined,
     });
   }
 
@@ -187,8 +207,7 @@ export function ImportModal({ open, onOpenChange, onImported }: ImportModalProps
         <DialogHeader>
           <DialogTitle className="text-white">Import Contacts</DialogTitle>
           <DialogDescription className="text-slate-400">
-            Upload a CSV file with a &quot;phone&quot; column (required). Optional columns:
-            name, email, company.
+            Upload a CSV file. Required column: <span className="text-slate-200 font-medium">Mobile Number</span> (also accepts: phone, mobile). Optional: First Name, Last Name, Email, Company, Language Code, Country.
           </DialogDescription>
         </DialogHeader>
 
@@ -213,7 +232,7 @@ export function ImportModal({ open, onOpenChange, onImported }: ImportModalProps
                   Click to upload CSV file
                 </p>
                 <p className="text-xs text-slate-500">
-                  CSV with &quot;phone&quot; column required
+                  CSV with &quot;Mobile Number&quot; or &quot;phone&quot; column required
                 </p>
               </>
             )}

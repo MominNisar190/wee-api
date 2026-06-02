@@ -57,10 +57,10 @@ export default function NewBroadcastPage() {
         },
         variables,
       });
+      // Redirect immediately — workers run in background
+      toast.success('Campaign started successfully! Processing in background.');
       router.push(`/broadcasts/${broadcastId}`);
     } catch (err) {
-      // Previously swallowed with console.error — the wizard would
-      // just no-op, leaving the user confused. Surface the reason.
       const message = err instanceof Error ? err.message : 'Broadcast failed';
       console.error('Broadcast failed:', err);
       toast.error(message);

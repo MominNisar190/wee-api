@@ -1,0 +1,128 @@
+/**
+ * POST /api/broadcasts/start
+ *
+ * Accepts a broadcast payload, creates the broadcast + recipient rows,
+ * enqueues a campaign job, and returns immediately with the broadcast ID.
+ * The browser gets "Campaign Started Successfully" in < 500ms regardless
+ * of audience size.
+ *
+ * Body:
+ *   {
+ *     name: string
+ *     template_name: string
+ *     template_language: string
+ *     template_variables: Record<string, VariableMapping>
+ *     audience_filter: AudienceConfig
+ *     contacts: Array<{ id: string; phone: string; name?: string; ... }>
+ *   }
+ */
+import { NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { getCampaignQueue } from '@/lib/queue/broadcast-queue'
+
+const INSERT_BATCH = 200
+
+export async function POST(request: Request) {
+  try {
+    const supabase = await createClient()
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser()
+
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const body = await request.json()
+    const {
+      name,
+      template_name,
+      template_language,
+      template_variables,
+      audience_filter,
+      contacts,
+    } = body
+
+    if (!name?.trim()) {
+      return NextResponse.json({ error: 'name is required' }, { status: 400 })
+    }
+    if (!template_name) {
+      return NextResponse.json({ error: 'template_name is required' }, { status: 400 })
+    }
+    if (!Array.isArray(contacts) || contacts.length === 0) {
+      return NextResponse.json({ error: 'No contacts provided' }, { status: 400 })
+    }
+
+    // 1. Create broadcast row
+    const { data: broadcast, error: bcErr } = await supabase
+      .from('broadcasts')
+      .insert({
+        user_id: user.id,
+        name: name.trim(),
+        template_name,
+        template_language: template_language ?? 'en_US',
+        template_variables: template_variables ?? {},
+        audience_filter: audience_filter ?? {},
+        status: 'queued',
+        total_recipients: contacts.length,
+        sent_count: 0,
+        delivered_count: 0,
+        read_count: 0,
+        replied_count: 0,
+        failed_count: 0,
+      })
+      .select()
+      .single()
+
+    if (bcErr || !broadcast) {
+      return NextResponse.json(
+        { error: `Failed to create broadcast: ${bcErr?.message}` },
+        { status: 500 },
+      )
+    }
+
+    // 2. Insert recipient rows in batches
+    const recipientRows = contacts.map((c: { id: string }) => ({
+      broadcast_id: broadcast.id,
+      contact_id: c.id,
+      status: 'pending',
+    }))
+
+    for (let i = 0; i < recipientRows.length; i += INSERT_BATCH) {
+      const { error: recErr } = await supabase
+        .from('broadcast_recipients')
+        .insert(recipientRows.slice(i, i + INSERT_BATCH))
+
+      if (recErr) {
+        // Roll back broadcast row
+        await supabase.from('broadcasts').delete().eq('id', broadcast.id)
+        return NextResponse.json(
+          { error: `Failed to insert recipients: ${recErr.message}` },
+          { status: 500 },
+        )
+      }
+    }
+
+    // 3. Enqueue campaign job — returns immediately
+    const queue = getCampaignQueue()
+    await queue.add(
+      `campaign:${broadcast.id}`,
+      { broadcastId: broadcast.id, userId: user.id },
+      { priority: 1 },
+    )
+
+    return NextResponse.json({
+      success: true,
+      broadcastId: broadcast.id,
+      message: 'Campaign started successfully',
+      totalRecipients: contacts.length,
+    })
+  } catch (err) {
+    console.error('[broadcasts/start] error:', err)
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Internal error' },
+      { status: 500 },
+    )
+  }
+}

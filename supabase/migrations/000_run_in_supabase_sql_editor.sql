@@ -757,3 +757,23 @@ CREATE TRIGGER broadcast_recipients_aggregate
   FOR EACH ROW EXECUTE FUNCTION public.broadcast_recipient_aggregate_trigger();
 
 NOTIFY pgrst, 'reload schema';
+
+-- ============================================================
+-- Queue engine: add 'queued' and 'paused' to broadcasts.status
+-- ============================================================
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'broadcasts_status_check'
+      AND conrelid = 'broadcasts'::regclass
+  ) THEN
+    ALTER TABLE broadcasts DROP CONSTRAINT broadcasts_status_check;
+  END IF;
+END $$;
+
+ALTER TABLE broadcasts
+  ADD CONSTRAINT broadcasts_status_check
+    CHECK (status IN ('draft', 'queued', 'scheduled', 'sending', 'paused', 'sent', 'failed'));
+
+NOTIFY pgrst, 'reload schema';

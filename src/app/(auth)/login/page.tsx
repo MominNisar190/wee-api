@@ -7,14 +7,14 @@ import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { MessageSquare } from "lucide-react";
+import { MessageSquare, Zap, Shield, BarChart3 } from "lucide-react";
+
+const features = [
+  { icon: MessageSquare, text: "Unified WhatsApp inbox" },
+  { icon: Zap, text: "Smart automations & flows" },
+  { icon: BarChart3, text: "Campaign analytics" },
+  { icon: Shield, text: "Secure & self-hostable" },
+];
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -29,10 +29,7 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
 
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
 
     if (error) {
       setError(error.message);
@@ -44,29 +41,72 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4">
-      <Card className="w-full max-w-md border-slate-800 bg-slate-900">
-        <CardHeader className="items-center text-center">
-          <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10">
-            <MessageSquare className="h-6 w-6 text-primary" />
+    <div className="flex min-h-screen bg-background">
+      {/* Left panel — branding */}
+      <div className="hidden lg:flex lg:w-1/2 relative flex-col items-center justify-center p-12 overflow-hidden">
+        {/* Gradient orbs */}
+        <div className="absolute top-1/4 left-1/4 w-96 h-96 rounded-full opacity-20 blur-3xl"
+          style={{ background: "radial-gradient(circle, oklch(0.60 0.22 280), transparent)" }} />
+        <div className="absolute bottom-1/4 right-1/4 w-64 h-64 rounded-full opacity-15 blur-3xl"
+          style={{ background: "radial-gradient(circle, oklch(0.60 0.20 200), transparent)" }} />
+
+        <div className="relative z-10 max-w-sm text-center">
+          {/* Logo */}
+          <div className="mb-8 flex justify-center">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl glow-primary"
+              style={{ background: "linear-gradient(135deg, oklch(0.60 0.22 280), oklch(0.60 0.20 200))" }}>
+              <MessageSquare className="h-8 w-8 text-white" />
+            </div>
           </div>
-          <CardTitle className="text-xl text-white">Welcome back</CardTitle>
-          <CardDescription className="text-slate-400">
-            Sign in to your account
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleLogin} className="flex flex-col gap-4">
+
+          <h1 className="text-4xl font-bold text-white mb-3">
+            <span className="gradient-text">WEE API</span>
+          </h1>
+          <p className="text-muted-foreground text-lg mb-10 leading-relaxed">
+            Your all-in-one WhatsApp Business platform for modern teams.
+          </p>
+
+          {/* Feature list */}
+          <div className="space-y-4 text-left">
+            {features.map((f) => (
+              <div key={f.text} className="flex items-center gap-3">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 border border-primary/20">
+                  <f.icon className="h-4 w-4 text-primary" />
+                </div>
+                <span className="text-sm text-slate-300">{f.text}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Right panel — form */}
+      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12">
+        {/* Mobile logo */}
+        <div className="lg:hidden mb-8 flex flex-col items-center gap-3">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl glow-primary"
+            style={{ background: "linear-gradient(135deg, oklch(0.60 0.22 280), oklch(0.60 0.20 200))" }}>
+            <MessageSquare className="h-6 w-6 text-white" />
+          </div>
+          <span className="text-xl font-bold gradient-text">WEE API</span>
+        </div>
+
+        <div className="w-full max-w-sm">
+          <div className="mb-8">
+            <h2 className="text-2xl font-bold text-white">Welcome back</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Sign in to continue to your workspace</p>
+          </div>
+
+          <form onSubmit={handleLogin} className="space-y-5">
             {error && (
-              <div className="rounded-lg border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+              <div className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-400 flex items-center gap-2">
+                <span className="h-1.5 w-1.5 rounded-full bg-red-400 shrink-0" />
                 {error}
               </div>
             )}
 
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="email" className="text-slate-300">
-                Email
-              </Label>
+            <div className="space-y-2">
+              <Label htmlFor="email" className="text-sm font-medium text-slate-300">Email address</Label>
               <Input
                 id="email"
                 type="email"
@@ -74,19 +114,14 @@ export default function LoginPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
-                className="border-slate-700 bg-slate-800 text-white placeholder:text-slate-500 focus-visible:border-primary focus-visible:ring-primary/20"
+                className="h-11 border-border bg-input text-white placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 transition-all"
               />
             </div>
 
-            <div className="flex flex-col gap-2">
+            <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <Label htmlFor="password" className="text-slate-300">
-                  Password
-                </Label>
-                <Link
-                  href="/forgot-password"
-                  className="text-sm text-primary hover:text-primary/80"
-                >
+                <Label htmlFor="password" className="text-sm font-medium text-slate-300">Password</Label>
+                <Link href="/forgot-password" className="text-xs text-primary hover:text-primary/80 transition-colors">
                   Forgot password?
                 </Link>
               </div>
@@ -97,30 +132,35 @@ export default function LoginPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
-                className="border-slate-700 bg-slate-800 text-white placeholder:text-slate-500 focus-visible:border-primary focus-visible:ring-primary/20"
+                className="h-11 border-border bg-input text-white placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 transition-all"
               />
             </div>
 
             <Button
               type="submit"
               disabled={loading}
-              className="mt-2 h-10 w-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              className="h-11 w-full font-semibold text-sm transition-all glow-primary disabled:opacity-50 disabled:shadow-none"
+              style={{
+                background: loading ? undefined : "linear-gradient(135deg, oklch(0.60 0.22 280), oklch(0.58 0.20 254))",
+              }}
             >
-              {loading ? "Signing in..." : "Sign in"}
+              {loading ? (
+                <span className="flex items-center gap-2">
+                  <span className="h-4 w-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                  Signing in...
+                </span>
+              ) : "Sign in"}
             </Button>
           </form>
 
-          <p className="mt-6 text-center text-sm text-slate-400">
+          <p className="mt-6 text-center text-sm text-muted-foreground">
             Don&apos;t have an account?{" "}
-            <Link
-              href="/signup"
-              className="text-primary hover:text-primary/80"
-            >
+            <Link href="/signup" className="text-primary hover:text-primary/80 font-medium transition-colors">
               Create account
             </Link>
           </p>
-        </CardContent>
-      </Card>
+        </div>
+      </div>
     </div>
   );
 }
