@@ -1,8 +1,12 @@
 'use client';
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Contact, MessageTemplate } from '@/types';
+import { resolveVariables, type VariableMapping } from '@/lib/broadcasts/resolve-variables';
+
+export type { VariableMapping };
+export { resolveVariables };
 
 export type CustomFieldOperator = 'is' | 'is_not' | 'contains';
 
@@ -20,11 +24,6 @@ export interface AudienceConfig {
   excludeTagIds?: string[];
 }
 
-export type VariableMapping =
-  | { type: 'static'; value: string }
-  | { type: 'field'; value: string }
-  | { type: 'custom_field'; value: string };
-
 interface BroadcastPayload {
   name: string;
   template: MessageTemplate;
@@ -39,38 +38,6 @@ interface UseBroadcastSendingReturn {
 }
 
 const INSERT_BATCH_SIZE = 200;
-
-/**
- * Numeric-aware sort for template variable keys ("1","2",..."10").
- * Resolves variables in correct positional order for Meta templates.
- */
-export function resolveVariables(
-  variables: Record<string, VariableMapping>,
-  contact: Contact,
-  customValues?: Map<string, string>,
-): string[] {
-  const keys = Object.keys(variables).sort((a, b) => {
-    const an = Number(a);
-    const bn = Number(b);
-    if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
-    return a.localeCompare(b);
-  });
-
-  return keys.map((key) => {
-    const v = variables[key];
-    if (v.type === 'static') return v.value;
-    if (v.type === 'field') {
-      const fieldMap: Record<string, string | undefined> = {
-        name: contact.name,
-        phone: contact.phone,
-        email: contact.email,
-        company: contact.company,
-      };
-      return fieldMap[v.value] ?? '';
-    }
-    return customValues?.get(v.value) ?? '';
-  });
-}
 
 async function fetchCustomValueIndex(
   supabase: ReturnType<typeof createClient>,
@@ -100,6 +67,16 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Cleanup poll on unmount
+  useEffect(() => {
+    return () => {
+      if (pollRef.current) {
+        clearInterval(pollRef.current);
+        pollRef.current = null;
+      }
+    };
+  }, []);
 
   // ── Audience resolution (unchanged from original) ──────────────────────
 
@@ -239,7 +216,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
             customField: payload.audience.customField,
             excludeTagIds: payload.audience.excludeTagIds,
           },
-          contacts: contacts.map((c) => ({ id: c.id, phone: c.phone })),
+          contacts: contacts.map((c) => ({ id: c.id, phone: c.phone, name: c.name ?? null })),
         }),
       });
 

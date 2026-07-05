@@ -70,6 +70,18 @@ export function Step4ScheduleSend({
           setEstimatedReach(uniqueIds.size);
         } else if (audience.type === 'csv' && audience.csvContacts) {
           setEstimatedReach(audience.csvContacts.length);
+        } else if (audience.type === 'custom_field' && audience.customField?.fieldId && audience.customField.value) {
+          const { fieldId, operator, value } = audience.customField;
+          let q = supabase
+            .from('contact_custom_values')
+            .select('contact_id')
+            .eq('custom_field_id', fieldId);
+          if (operator === 'is') q = q.eq('value', value);
+          else if (operator === 'is_not') q = q.neq('value', value);
+          else q = q.ilike('value', `%${value}%`);
+          const { data } = await q;
+          const ids = new Set((data ?? []).map((r) => r.contact_id));
+          setEstimatedReach(ids.size);
         } else {
           setEstimatedReach(0);
         }

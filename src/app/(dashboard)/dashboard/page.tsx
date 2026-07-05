@@ -136,8 +136,11 @@ export default function DashboardPage() {
               value={metrics.activeConversations.current.toLocaleString()}
               icon={MessageSquare}
               delta={{
-                sign: metrics.activeConversations.previous,
-                label: deltaLabel(metrics.activeConversations.previous, 'new today vs yesterday'),
+                sign: metrics.activeConversations.current - metrics.activeConversations.previous,
+                label: deltaLabel(
+                  metrics.activeConversations.current - metrics.activeConversations.previous,
+                  'vs yesterday',
+                ),
               }}
             />
             <MetricCard

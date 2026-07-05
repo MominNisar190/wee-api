@@ -935,25 +935,27 @@ async function findOrCreateContact(
 }
 
 async function findOrCreateConversation(userId: string, contactId: string) {
-  // Look for existing conversation
+  // maybeSingle() returns null (not an error) for 0 rows —
+  // .single() was throwing PGRST116 when no conversation existed yet,
+  // silently dropping inbound messages for first-contact webhooks.
   const { data: existing, error: findError } = await supabaseAdmin()
     .from('conversations')
     .select('*')
     .eq('user_id', userId)
     .eq('contact_id', contactId)
-    .single()
+    .maybeSingle()
 
-  if (!findError && existing) {
-    return existing
+  if (findError) {
+    console.error('Error looking up conversation:', findError)
+    return null
   }
+
+  if (existing) return existing
 
   // Create new conversation
   const { data: newConv, error: createError } = await supabaseAdmin()
     .from('conversations')
-    .insert({
-      user_id: userId,
-      contact_id: contactId,
-    })
+    .insert({ user_id: userId, contact_id: contactId })
     .select()
     .single()
 

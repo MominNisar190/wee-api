@@ -4,7 +4,7 @@ import Script from "next/script";
 import { Toaster } from "sonner";
 import "./globals.css";
 import { ThemeProvider } from "@/hooks/use-theme";
-import { DEFAULT_THEME, STORAGE_KEY, THEME_IDS } from "@/lib/themes";
+import { DEFAULT_THEME, DEFAULT_MODE, STORAGE_KEY, MODE_STORAGE_KEY, THEME_IDS } from "@/lib/themes";
 
 const inter = Inter({
   variable: "--font-sans",
@@ -49,13 +49,18 @@ const THEME_BOOT_SCRIPT = `
 (function(){
   try {
     var STORAGE_KEY = ${JSON.stringify(STORAGE_KEY)};
+    var MODE_KEY = ${JSON.stringify(MODE_STORAGE_KEY)};
     var DEFAULT = ${JSON.stringify(DEFAULT_THEME)};
+    var DEFAULT_MODE = ${JSON.stringify(DEFAULT_MODE)};
     var ALLOWED = ${JSON.stringify(THEME_IDS)};
     var saved = localStorage.getItem(STORAGE_KEY);
     var theme = ALLOWED.indexOf(saved) !== -1 ? saved : DEFAULT;
     document.documentElement.dataset.theme = theme;
+    var mode = localStorage.getItem(MODE_KEY);
+    document.documentElement.dataset.mode = (mode === 'light' || mode === 'dark') ? mode : DEFAULT_MODE;
   } catch (_e) {
     document.documentElement.dataset.theme = ${JSON.stringify(DEFAULT_THEME)};
+    document.documentElement.dataset.mode = ${JSON.stringify(DEFAULT_MODE)};
   }
 })();
 `;

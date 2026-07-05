@@ -198,7 +198,7 @@ export interface Deal {
   assignee?: Profile;
 }
 
-export type BroadcastStatus = 'draft' | 'queued' | 'scheduled' | 'sending' | 'paused' | 'sent' | 'failed';
+export type BroadcastStatus = 'draft' | 'queued' | 'scheduled' | 'sending' | 'paused' | 'sent' | 'failed' | 'archived';
 export type RecipientStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed';
 
 export interface Broadcast {
@@ -225,21 +225,20 @@ export interface BroadcastRecipient {
   broadcast_id: string;
   /**
    * Nullable after migration 004 — becomes NULL when the referenced
-   * contact is deleted (ON DELETE SET NULL). History preserved; the
-   * UI renders "Unknown" for orphaned rows.
+   * contact is deleted (ON DELETE SET NULL). History preserved via
+   * contact_name / contact_phone snapshots taken at send time.
    */
   contact_id: string | null;
+  /** Snapshot of contact name at send time — survives contact deletion. */
+  contact_name?: string | null;
+  /** Snapshot of contact phone at send time — survives contact deletion. */
+  contact_phone?: string | null;
   status: RecipientStatus;
   sent_at?: string;
   delivered_at?: string;
   read_at?: string;
   replied_at?: string;
   error_message?: string;
-  /**
-   * Meta's message id, persisted when the broadcast send succeeds so
-   * the webhook can mirror status updates back onto the recipient row.
-   * Added in migration 003.
-   */
   whatsapp_message_id?: string;
   created_at: string;
   contact?: Contact;

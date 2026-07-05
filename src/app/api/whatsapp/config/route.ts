@@ -261,10 +261,18 @@ export async function POST(request: Request) {
       }
     }
 
+    // Invalidate the Redis cache so running workers pick up the new token immediately
+    try {
+      const { getRedis } = await import('@/lib/queue/redis')
+      await getRedis().del(`bcast:config:${user.id}`)
+    } catch {
+      // Redis may not be configured — non-fatal
+    }
+
     return NextResponse.json({ success: true, phone_info: phoneInfo })
   } catch (error) {
     console.error('Error in WhatsApp config POST:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 } )
   }
 }
 

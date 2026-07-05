@@ -36,7 +36,7 @@ export async function GET(
       .from('whatsapp_config')
       .select('*')
       .eq('user_id', user.id)
-      .single()
+      .maybeSingle()
 
     if (configError || !config) {
       return NextResponse.json(

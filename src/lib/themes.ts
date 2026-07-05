@@ -22,10 +22,13 @@ export const THEME_IDS = [
 ] as const;
 
 export type ThemeId = (typeof THEME_IDS)[number];
+export type ColorMode = "dark" | "light";
 
 export const DEFAULT_THEME: ThemeId = "violet";
+export const DEFAULT_MODE: ColorMode = "dark";
 
 export const STORAGE_KEY = "weeapi.theme";
+export const MODE_STORAGE_KEY = "weeapi.mode";
 
 export interface ThemeMeta {
   id: ThemeId;

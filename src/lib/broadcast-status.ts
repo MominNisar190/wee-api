@@ -52,6 +52,10 @@ export const broadcastStatusConfig: Record<BroadcastStatus, StatusDisplay> = {
     label: "Failed",
     classes: "bg-red-500/10 text-red-400 border-red-500/20",
   },
+  archived: {
+    label: "Archived",
+    classes: "bg-slate-600/10 text-slate-400 border-slate-600/20",
+  },
 };
 
 export const recipientStatusConfig: Record<RecipientStatus, StatusDisplay> = {

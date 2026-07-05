@@ -82,10 +82,13 @@ export async function POST(request: Request) {
       )
     }
 
-    // 2. Insert recipient rows in batches
-    const recipientRows = contacts.map((c: { id: string }) => ({
+    // 2. Insert recipient rows in batches — store phone+name so they
+    // survive contact deletion (contact_id set NULL on DELETE SET NULL).
+    const recipientRows = contacts.map((c: { id: string; phone?: string; name?: string }) => ({
       broadcast_id: broadcast.id,
       contact_id: c.id,
+      contact_phone: c.phone ?? null,
+      contact_name: c.name ?? null,
       status: 'pending',
     }))
 

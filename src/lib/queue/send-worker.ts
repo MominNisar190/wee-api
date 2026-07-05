@@ -73,7 +73,8 @@ async function processSend(job: Job<SendJobData>) {
       .single()
     if (error || !data) throw new Error('WhatsApp config not found')
     config = data
-    await redis.set(configCacheKey, JSON.stringify(config), 'EX', 300)
+    // Cache for 60s only — short enough that token rotations take effect quickly
+    await redis.set(configCacheKey, JSON.stringify(config), 'EX', 60)
   }
 
   const accessToken = decrypt(config!.access_token)
@@ -149,35 +150,30 @@ async function processSend(job: Job<SendJobData>) {
     await sleep(delayMs)
   }
 
-  // Check if all recipients are done — finalize broadcast
+  // Check if all recipients for THIS broadcast are done — finalize
   const { count: pendingCount } = await db
     .from('broadcast_recipients')
     .select('id', { count: 'exact', head: true })
     .eq('broadcast_id', broadcastId)
-    .in('status', ['pending'])
+    .eq('status', 'pending')
 
   if ((pendingCount ?? 0) === 0) {
-    // All done — check if any are still in queue (BullMQ jobs not yet processed)
-    const sendQueue = (await import('./broadcast-queue')).getSendQueue()
-    const waiting = await sendQueue.getWaitingCount()
-    const active = await sendQueue.getActiveCount()
+    // All recipients processed — finalize broadcast status
+    const { data: stats } = await db
+      .from('broadcasts')
+      .select('total_recipients, sent_count, failed_count')
+      .eq('id', broadcastId)
+      .single()
 
-    if (waiting === 0 && active <= 1) {
-      // This is the last job — finalize
-      const { data: stats } = await db
+    if (stats) {
+      const finalStatus =
+        stats.failed_count === stats.total_recipients ? 'failed' : 'sent'
+      await db
         .from('broadcasts')
-        .select('total_recipients, sent_count, failed_count')
+        .update({ status: finalStatus })
         .eq('id', broadcastId)
-        .single()
-
-      if (stats) {
-        const finalStatus =
-          stats.failed_count === stats.total_recipients ? 'failed' : 'sent'
-        await db
-          .from('broadcasts')
-          .update({ status: finalStatus })
-          .eq('id', broadcastId)
-      }
+        // Only update if still 'sending' — don't overwrite if already finalized
+        .in('status', ['sending', 'queued'])
     }
   }
 

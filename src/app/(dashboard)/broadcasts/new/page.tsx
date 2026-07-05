@@ -81,6 +81,11 @@ export default function NewBroadcastPage() {
       toast.error('Give the broadcast a name before saving a draft.');
       return;
     }
+
+    // Warn if audience config won't be preserved
+    if (audience.type === 'csv' || audience.type === 'custom_field') {
+      toast.warning('Note: CSV and custom field audience configs are not saved in drafts. You\'ll need to re-select the audience when resuming.');
+    }
     const supabase = createClient();
     const {
       data: { session },

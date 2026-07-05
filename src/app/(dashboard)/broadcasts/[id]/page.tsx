@@ -32,6 +32,8 @@ import {
   Download,
   ChevronDown,
   Trash2,
+  Archive,
+  ArchiveRestore,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -153,9 +155,29 @@ export default function BroadcastDetailPage() {
   const [statusFilter, setStatusFilter] = useState<RecipientStatus | 'all'>('all');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+
+  const isArchived = broadcast?.status === 'archived';
+
+  async function handleArchive() {
+    if (!broadcast) return;
+    setArchiving(true);
+    const supabase = createClient();
+    const { error } = await supabase
+      .from('broadcasts')
+      .update({ status: isArchived ? 'sent' : 'archived' })
+      .eq('id', broadcastId);
+    setArchiving(false);
+    if (error) {
+      toast.error('Failed to update broadcast');
+    } else {
+      toast.success(isArchived ? 'Broadcast restored' : 'Broadcast archived');
+      fetchData(true);
+    }
+  }
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
 
-  const isLive = broadcast?.status === 'queued' || broadcast?.status === 'sending';
+  const isLive = ['queued', 'sending', 'paused'].includes(broadcast?.status ?? '');
 
   async function fetchData(silent = false) {
     try {
@@ -221,8 +243,8 @@ export default function BroadcastDetailPage() {
       'Error',
     ];
     const rows = recipients.map((r) => [
-      r.contact?.name ?? '',
-      r.contact?.phone ?? '',
+      r.contact?.name ?? r.contact_name ?? '',
+      r.contact?.phone ?? r.contact_phone ?? '',
       r.status,
       r.sent_at ?? '',
       r.delivered_at ?? '',
@@ -335,10 +357,26 @@ export default function BroadcastDetailPage() {
           </div>
         </div>
 
-        {/* Delete — inline-confirm pattern matches the pipeline-settings
-            "Delete Pipeline" flow. Mid-send broadcasts can't be deleted
-            because orphaning in-flight Meta messages would leave the
-            funnel inconsistent. */}
+        {/* Archive / Restore button */}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleArchive}
+          disabled={archiving || broadcast.status === 'sending'}
+          className={isArchived
+            ? "border-slate-700 text-slate-300 hover:bg-slate-800"
+            : "border-slate-700 text-slate-300 hover:bg-slate-800"}
+        >
+          {archiving ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : isArchived ? (
+            <><ArchiveRestore className="h-3.5 w-3.5" /> Restore</>
+          ) : (
+            <><Archive className="h-3.5 w-3.5" /> Archive</>
+          )}
+        </Button>
+
+        {/* Delete button */}
         {confirmDelete ? (
           <div className="flex items-center gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-sm">
             <span className="text-red-300">Delete this broadcast?</span>
@@ -517,10 +555,12 @@ export default function BroadcastDetailPage() {
                   return (
                     <TableRow key={recipient.id} className="border-slate-800">
                       <TableCell className="font-medium text-white">
-                        {recipient.contact?.name ?? 'Unknown'}
+                        {recipient.contact?.name
+                          ?? recipient.contact_name
+                          ?? <span className="text-slate-500 italic">Deleted contact</span>}
                       </TableCell>
                       <TableCell className="text-slate-300">
-                        {recipient.contact?.phone ?? '-'}
+                        {recipient.contact?.phone ?? recipient.contact_phone ?? '-'}
                       </TableCell>
                       <TableCell>
                         <span

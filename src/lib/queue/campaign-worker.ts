@@ -16,7 +16,7 @@ import { createClient } from '@supabase/supabase-js'
 import { getRedis } from './redis'
 import { getSendQueue, type CampaignJobData, type SendJobData } from './broadcast-queue'
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils'
-import { resolveVariables } from '@/hooks/use-broadcast-sending'
+import { resolveVariables } from '@/lib/broadcasts/resolve-variables'
 import type { Contact } from '@/types'
 
 function supabaseAdmin() {

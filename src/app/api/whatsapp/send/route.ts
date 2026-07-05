@@ -76,7 +76,7 @@ export async function POST(request: Request) {
       .select('*, contact:contacts(*)')
       .eq('id', conversation_id)
       .eq('user_id', user.id)
-      .single()
+      .maybeSingle()
 
     if (convError || !conversation) {
       return NextResponse.json(
@@ -107,7 +107,7 @@ export async function POST(request: Request) {
       .from('whatsapp_config')
       .select('*')
       .eq('user_id', user.id)
-      .single()
+      .maybeSingle()
 
     if (configError || !config) {
       return NextResponse.json(

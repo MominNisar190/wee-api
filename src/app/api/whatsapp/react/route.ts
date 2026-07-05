@@ -98,7 +98,7 @@ export async function POST(request: Request) {
       .from('whatsapp_config')
       .select('phone_number_id, access_token')
       .eq('user_id', user.id)
-      .single();
+      .maybeSingle();
 
     if (configError || !config) {
       return NextResponse.json(

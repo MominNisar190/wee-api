@@ -26,7 +26,15 @@ import crypto from 'crypto'
  *   `src/app/api/whatsapp/send/route.ts`.
  */
 
-const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY!
+const _rawKey = process.env.ENCRYPTION_KEY
+if (!_rawKey) {
+  throw new Error(
+    '[encryption] ENCRYPTION_KEY is not set. ' +
+    'Generate one with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))" ' +
+    'and add it to your .env.local file.',
+  )
+}
+const ENCRYPTION_KEY = _rawKey
 // 12 bytes is the NIST-recommended IV length for GCM — keeps the
 // counter block well below 2^32 and matches the default web-crypto
 // behaviour, so any future port is straightforward.

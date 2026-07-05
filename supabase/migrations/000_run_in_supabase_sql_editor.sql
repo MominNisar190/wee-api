@@ -777,3 +777,23 @@ ALTER TABLE broadcasts
     CHECK (status IN ('draft', 'queued', 'scheduled', 'sending', 'paused', 'sent', 'failed'));
 
 NOTIFY pgrst, 'reload schema';
+
+-- ============================================================
+-- Add 'archived' to broadcasts status constraint
+-- ============================================================
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'broadcasts_status_check'
+      AND conrelid = 'broadcasts'::regclass
+  ) THEN
+    ALTER TABLE broadcasts DROP CONSTRAINT broadcasts_status_check;
+  END IF;
+END $$;
+
+ALTER TABLE broadcasts
+  ADD CONSTRAINT broadcasts_status_check
+    CHECK (status IN ('draft','queued','scheduled','sending','paused','sent','failed','archived'));
+
+NOTIFY pgrst, 'reload schema';
