@@ -14,7 +14,7 @@
  */
 import { Worker, type Job } from 'bullmq'
 import { createClient } from '@supabase/supabase-js'
-import { getRedis } from './redis'
+import { getRedis, getBullMQConnection } from './redis'
 import { getSendQueue, type CampaignJobData, type SendJobData } from './broadcast-queue'
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils'
 import { resolveVariables } from '@/lib/broadcasts/resolve-variables'
@@ -211,7 +211,7 @@ async function processCampaign(job: Job<CampaignJobData>) {
   let enqueued = 0
   let skipped = 0
 
-  const jobBatch: { name: string; data: SendJobData }[] = []
+  const jobBatch: { name: string; data: SendJobData; opts: { jobId: string } }[] = []
 
   for (const recipient of recipients) {
     const contact = recipient.contact as Contact | null
@@ -242,6 +242,7 @@ async function processCampaign(job: Job<CampaignJobData>) {
 
     jobBatch.push({
       name: `send:${recipient.id}`,
+      opts: { jobId: `send:${recipient.id}` }, // deduplication key
       data: {
         broadcastId,
         recipientId: recipient.id,
@@ -293,7 +294,7 @@ export function startCampaignWorker() {
     'broadcast-campaign',
     processCampaign,
     {
-      connection: getRedis(),
+      connection: getBullMQConnection(),
       concurrency: 2,
     },
   )

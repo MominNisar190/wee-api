@@ -154,12 +154,12 @@ async function fetchDestMap(
     let nextUrl: string | null =
       `${META_API_BASE}/${destWabaId}/message_templates?limit=200&fields=id,name,language,status`
     while (nextUrl) {
-      const res = await fetch(nextUrl, {
+      const res: Response = await fetch(nextUrl, {
         headers: { Authorization: `Bearer ${destToken}` },
         signal: AbortSignal.timeout(15_000),
       })
       if (!res.ok) break
-      const data = await res.json()
+      const data: { data?: { name: string; language: string; id: string; status: string }[]; paging?: { next?: string } } = await res.json()
       for (const t of data?.data ?? []) {
         map.set(`${t.name}__${t.language}`, { id: t.id, status: t.status })
       }

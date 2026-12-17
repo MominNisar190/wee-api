@@ -14,6 +14,7 @@ import {
 import { Radio, Plus, Loader2, Archive, ArchiveRestore, Inbox, Trash2 } from 'lucide-react';
 import { getBroadcastStatus } from '@/lib/broadcast-status';
 import { toast } from 'sonner';
+import { WorkerStatusBanner } from '@/components/broadcasts/worker-status-banner';
 
 const POLL_INTERVAL_MS = 5_000;
 type ViewFilter = 'active' | 'archived';
@@ -142,8 +143,7 @@ export default function BroadcastsPage() {
 
   return (
     <div className="space-y-6">
-      {anySending && (
-        <div role="progressbar" aria-label="Broadcast in progress"
+      {anySending && (        <div role="progressbar" aria-label="Broadcast in progress"
           className="fixed inset-x-0 top-0 z-40 h-0.5 overflow-hidden bg-slate-800">
           <div className="h-0.5 w-1/3 bg-primary"
             style={{ animation: 'broadcast-slide 1.6s cubic-bezier(0.4,0,0.2,1) infinite' }} />
@@ -161,7 +161,8 @@ export default function BroadcastsPage() {
         </Button>
       </div>
 
-      {/* View tabs */}
+      {/* Worker health banner */}
+      <WorkerStatusBanner />      {/* View tabs */}
       <div className="flex items-center gap-2">
         {[
           { key: 'active' as ViewFilter, label: 'Active', icon: Inbox, count: broadcasts.filter((b) => b.status !== 'archived').length },

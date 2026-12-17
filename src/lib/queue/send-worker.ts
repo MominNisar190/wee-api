@@ -10,7 +10,7 @@
  */
 import { Worker, type Job } from 'bullmq'
 import { createClient } from '@supabase/supabase-js'
-import { getRedis } from './redis'
+import { getRedis, getBullMQConnection } from './redis'
 import { type SendJobData } from './broadcast-queue'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
@@ -201,10 +201,10 @@ export async function startSendWorkers(count = 3) {
     await sleep(delay)
 
     const worker = new Worker<SendJobData>('broadcast-send', processSend, {
-      connection: getRedis(),
-      concurrency: 10,  // 10 concurrent per worker × 3 workers = 30 max parallel
+      connection: getBullMQConnection(),
+      concurrency: 10,
       limiter: {
-        max: 100,        // max 100 jobs per second across all workers
+        max: 100,
         duration: 1000,
       },
     })

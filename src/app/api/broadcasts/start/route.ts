@@ -18,7 +18,7 @@
  */
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { getCampaignQueue } from '@/lib/queue/broadcast-queue'
+import { getCampaignQueue, enqueueCampaign } from '@/lib/queue/broadcast-queue'
 
 const INSERT_BATCH = 200
 
@@ -111,13 +111,8 @@ export async function POST(request: Request) {
       }
     }
 
-    // 3. Enqueue campaign job — returns immediately
-    const queue = getCampaignQueue()
-    await queue.add(
-      `campaign:${broadcast.id}`,
-      { broadcastId: broadcast.id, userId: user.id },
-      { priority: 1 },
-    )
+    // 3. Enqueue campaign job with deduplication — safe to retry
+    await enqueueCampaign(broadcast.id, user.id)
 
     return NextResponse.json({
       success: true,

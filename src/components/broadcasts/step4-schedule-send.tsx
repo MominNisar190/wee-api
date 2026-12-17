@@ -20,6 +20,7 @@ interface AudienceConfig {
   type: string;
   tagIds?: string[];
   csvContacts?: { phone: string; name?: string }[];
+  customField?: { fieldId: string; operator: string; value: string };
 }
 
 interface Step4Props {
