@@ -56,7 +56,7 @@ export function getBullMQConnection(): BullMQConnection {
     url,
     maxRetriesPerRequest: null,  // required by BullMQ
     enableReadyCheck: false,     // required by BullMQ
-    ...(url.startsWith('rediss://') ? { tls: {} } : {}),
+    ...(url.startsWith('rediss://') ? { tls: { rejectUnauthorized: false } } : {}),
   }
 }
 
@@ -78,7 +78,7 @@ export function getRedis(): IORedis {
   _redis = new IORedis(url, {
     maxRetriesPerRequest: null,
     enableReadyCheck: false,
-    tls: url.startsWith('rediss://') ? {} : undefined,
+    tls: url.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
     retryStrategy(times) {
       const delay = Math.min(500 * Math.pow(2, times - 1), 30_000)
       console.warn(`[Redis] Reconnecting in ${delay}ms (attempt ${times})`)

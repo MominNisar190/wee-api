@@ -171,7 +171,39 @@ async function processCampaign(job: Job<CampaignJobData>) {
 
   if (recErr) throw new Error(`Failed to load recipients: ${recErr.message}`)
   if (!recipients || recipients.length === 0) {
-    await db.from('broadcasts').update({ status: 'sent' }).eq('id', broadcastId)
+    // No pending recipients. This can mean:
+    //   a) The broadcast was already fully processed (all sent/failed) — finalize.
+    //   b) The campaign worker is re-running mid-flight after a restart and
+    //      the send workers already claimed all recipients (they flip pending →
+    //      processing atomically via BullMQ). In that case the send workers
+    //      own finalization — do NOT set status='sent' here prematurely.
+    //
+    // We distinguish the two by checking whether any recipients are still
+    // in a non-terminal state (pending is 0, but sent/failed may not sum
+    // to total_recipients yet if workers are mid-flight). If all recipients
+    // are terminal, we can safely finalize.
+    const { count: totalTerminal } = await db
+      .from('broadcast_recipients')
+      .select('id', { count: 'exact', head: true })
+      .eq('broadcast_id', broadcastId)
+      .in('status', ['sent', 'delivered', 'read', 'replied', 'failed'])
+
+    const totalRecipients: number = broadcast.total_recipients ?? 0
+
+    if (totalTerminal !== null && totalTerminal >= totalRecipients && totalRecipients > 0) {
+      // All recipients in terminal state — safe to finalize
+      await db.rpc('recompute_broadcast_counts', { bid: broadcastId })
+      const { data: stats } = await db
+        .from('broadcasts')
+        .select('total_recipients, sent_count, failed_count')
+        .eq('id', broadcastId)
+        .single()
+      if (stats) {
+        const finalStatus = stats.failed_count === stats.total_recipients ? 'failed' : 'sent'
+        await db.from('broadcasts').update({ status: finalStatus }).eq('id', broadcastId)
+      }
+    }
+    // If not all terminal yet, send workers will finalize — just return
     return { enqueued: 0 }
   }
 

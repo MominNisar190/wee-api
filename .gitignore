@@ -36,6 +36,11 @@ yarn-error.log*
 !.env.local.example
 !.env.example
 
+# credential files — never commit these
+*.git-credentials
+.git-credentials
+*git-credentials*
+
 # vercel
 .vercel
 

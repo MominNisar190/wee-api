@@ -21,12 +21,14 @@
  * process lifetime is not guaranteed.
  */
 
-import 'dotenv/config'
+import { config as dotenvConfig } from 'dotenv'
 import { resolve } from 'node:path'
 
-// Ensure path aliases work (tsconfig paths → actual paths)
-// tsx handles this automatically; this comment is for documentation.
-void resolve
+// Load .env.local from the project root regardless of CWD.
+// dotenv defaults to `.env`; we explicitly point at `.env.local`
+// so `npm run worker` works from any directory.
+dotenvConfig({ path: resolve(__dirname, '../.env.local') })
+dotenvConfig({ path: resolve(__dirname, '../.env') }) // fallback
 
 const SEND_WORKER_COUNT = Number(process.env.SEND_WORKER_COUNT ?? '3')
 const HEALTH_LOG_INTERVAL_MS = 30_000

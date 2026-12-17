@@ -18,7 +18,8 @@
  */
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { getCampaignQueue, enqueueCampaign } from '@/lib/queue/broadcast-queue'
+import { enqueueCampaign } from '@/lib/queue/broadcast-queue'
+import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 
 const INSERT_BATCH = 200
 
@@ -33,6 +34,10 @@ export async function POST(request: Request) {
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+
+    // Rate limit: max 5 campaign starts per minute per user
+    const rl = checkRateLimit(`broadcast-start:${user.id}`, RATE_LIMITS.broadcast)
+    if (!rl.success) return rateLimitResponse(rl)
 
     const body = await request.json()
     const {

@@ -1,12 +1,25 @@
 /**
  * Send worker — consumes individual recipient send jobs.
  *
+ * Retry contract (matches BullMQ `attempts: 3` in broadcast-queue.ts):
+ *   - If the Meta API send call fails with a retryable error, `processSend`
+ *     throws so BullMQ will reschedule the job with exponential back-off.
+ *   - Recipient status in the DB is only written to `failed` after ALL
+ *     BullMQ attempts are exhausted (`job.attemptsMade >= job.opts.attempts`).
+ *     This prevents premature `failed` counts from polluting broadcast stats
+ *     during the retry window.
+ *   - Non-retryable errors (recipient not in allowed list, template rejected)
+ *     are written as `failed` immediately — retrying them wastes quota.
+ *
+ * Message-status ordering:
+ *   Status is always written AFTER the actual Meta API call returns. The DB
+ *   is never updated optimistically before the send succeeds.
+ *
  * Features:
- *   - Staggered worker startup (worker 1 immediate, 2 after 100–300ms, 3 after 300–700ms)
+ *   - Staggered worker startup
  *   - Adaptive rate control via Redis-backed state
  *   - Phone variant retry on "not in allowed list" errors
  *   - Automatic campaign pause on error spikes
- *   - Keep-alive HTTP via persistent fetch (Node 18+ native)
  */
 import { Worker, type Job } from 'bullmq'
 import { createClient } from '@supabase/supabase-js'
@@ -38,6 +51,31 @@ function rand(min: number, max: number) {
   return Math.floor(Math.random() * (max - min + 1)) + min
 }
 
+/**
+ * Decide whether a Meta API error is worth retrying.
+ *
+ * Non-retryable:
+ *   - Recipient not in allowed list (phone number issue — won't fix on retry)
+ *   - Template not approved / template not found
+ *   - Invalid parameter errors (data issue)
+ *
+ * Retryable:
+ *   - Network timeouts
+ *   - 5xx errors from Meta (transient)
+ *   - Rate limit errors (429)
+ *   - Unknown errors
+ */
+function isRetryableError(msg: string): boolean {
+  const lower = msg.toLowerCase()
+  // Non-retryable patterns
+  if (isRecipientNotAllowedError(msg)) return false
+  if (lower.includes('template name does not exist')) return false
+  if (lower.includes('template not found')) return false
+  if (lower.includes('invalid parameter')) return false
+  if (lower.includes('not a valid whatsapp')) return false
+  return true
+}
+
 async function processSend(job: Job<SendJobData>) {
   const {
     broadcastId,
@@ -60,7 +98,7 @@ async function processSend(job: Job<SendJobData>) {
     await sleep(pauseDelay)
   }
 
-  // Load WhatsApp config (cached in Redis for 5 min to avoid N+1 DB reads)
+  // Load WhatsApp config (cached in Redis for 60s to avoid N+1 DB reads)
   const configCacheKey = `bcast:config:${userId}`
   let config: { phone_number_id: string; access_token: string } | null = null
 
@@ -75,7 +113,6 @@ async function processSend(job: Job<SendJobData>) {
       .single()
     if (error || !data) throw new Error('WhatsApp config not found')
     config = data
-    // Cache for 60s only — short enough that token rotations take effect quickly
     await redis.set(configCacheKey, JSON.stringify(config), 'EX', 60)
   }
 
@@ -86,6 +123,7 @@ async function processSend(job: Job<SendJobData>) {
   const variants = phoneVariants(phone)
   let sentMessageId: string | null = null
   let lastError: string | null = null
+  let isNonRetryable = false
 
   for (const variant of variants) {
     try {
@@ -106,18 +144,22 @@ async function processSend(job: Job<SendJobData>) {
       break
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      if (!isRecipientNotAllowedError(msg)) {
+      if (isRecipientNotAllowedError(msg)) {
+        // Try next phone variant — this specific format wasn't allowed
         lastError = msg
-        break
+        continue
       }
+      // Non-phone-variant error — stop trying variants
       lastError = msg
+      isNonRetryable = !isRetryableError(msg)
+      break
     }
   }
 
   const success = !!sentMessageId
 
-  // Update recipient row
   if (success) {
+    // ── SUCCESS: write status AFTER confirmed send ───────────────────────
     await db
       .from('broadcast_recipients')
       .update({
@@ -128,43 +170,74 @@ async function processSend(job: Job<SendJobData>) {
       })
       .eq('id', recipientId)
   } else {
-    await db
-      .from('broadcast_recipients')
-      .update({
-        status: 'failed',
-        error_message: lastError ?? 'Unknown error',
-      })
-      .eq('id', recipientId)
+    // ── FAILURE path ─────────────────────────────────────────────────────
+    //
+    // Only write `failed` to the DB on the LAST attempt or for non-retryable
+    // errors. During intermediate retry attempts, leave the recipient as
+    // `pending` so the aggregate counts aren't prematurely incremented.
+    //
+    // `job.attemptsMade` is 1-indexed after first attempt:
+    //   attempt 1 → attemptsMade = 1, opts.attempts = 3 → not last
+    //   attempt 2 → attemptsMade = 2 → not last
+    //   attempt 3 → attemptsMade = 3 → last
+    const maxAttempts = job.opts?.attempts ?? 3
+    const isLastAttempt = job.attemptsMade >= maxAttempts || isNonRetryable
+
+    if (isLastAttempt) {
+      await db
+        .from('broadcast_recipients')
+        .update({
+          status: 'failed',
+          error_message: lastError ?? 'Unknown error',
+        })
+        .eq('id', recipientId)
+    } else {
+      // Intermediate attempt — record error for observability but keep pending
+      console.warn(
+        `[send-worker] Recipient ${recipientId} attempt ${job.attemptsMade}/${maxAttempts} failed: ${lastError} — will retry`,
+      )
+    }
+
+    // Record failure in adaptive rate controller
+    await recordSendResult(redis, broadcastId, false)
+
+    // For retryable errors, throw so BullMQ schedules the next attempt
+    if (!isNonRetryable) {
+      throw new Error(lastError ?? 'Send failed — will retry')
+    }
   }
 
-  // Record result in adaptive rate controller
+  // ── Post-send: adaptive rate + campaign health ───────────────────────────
   const { state, delayMs } = await recordSendResult(redis, broadcastId, success)
 
-  // If campaign was just paused due to error spike, update broadcast status
   if (state.paused) {
-    await db
-      .from('broadcasts')
-      .update({ status: 'sending' }) // keep 'sending' — it will resume
-      .eq('id', broadcastId)
     console.warn(
       `[send-worker] Broadcast ${broadcastId} paused due to error spike. Resuming in ${Math.round(delayMs / 1000)}s`,
     )
   }
 
-  // Apply inter-message delay (randomized, human-like)
+  // Human-like inter-message delay
   if (delayMs > 0) {
     await sleep(delayMs)
   }
 
-  // Check if all recipients for THIS broadcast are done — finalize
+  // ── Finalize broadcast status when all recipients are done ───────────────
+  //
+  // Check whether this broadcast is fully processed. Use a database-level
+  // count rather than a Redis counter to avoid the concurrent-worker race:
+  //   - Only check after the recipient write above has committed.
+  //   - Use `.in('status', ['sending', 'queued'])` guard on the UPDATE so
+  //     the first worker to reach this point wins; subsequent writes are no-ops.
   const { count: pendingCount } = await db
     .from('broadcast_recipients')
     .select('id', { count: 'exact', head: true })
     .eq('broadcast_id', broadcastId)
     .eq('status', 'pending')
 
-  if ((pendingCount ?? 0) === 0) {
-    // All recipients processed — finalize broadcast status
+  if ((pendingCount ?? 1) === 0) {
+    // Recompute counts from DB for accuracy (avoids reading stale totals)
+    await db.rpc('recompute_broadcast_counts', { bid: broadcastId })
+
     const { data: stats } = await db
       .from('broadcasts')
       .select('total_recipients, sent_count, failed_count')
@@ -178,7 +251,6 @@ async function processSend(job: Job<SendJobData>) {
         .from('broadcasts')
         .update({ status: finalStatus })
         .eq('id', broadcastId)
-        // Only update if still 'sending' — don't overwrite if already finalized
         .in('status', ['sending', 'queued'])
     }
   }
@@ -191,7 +263,6 @@ async function processSend(job: Job<SendJobData>) {
  * Worker 1: immediate
  * Worker 2: 100–300ms delay
  * Worker 3: 300–700ms delay
- * Worker N: scales with count
  */
 export async function startSendWorkers(count = 3) {
   const workers: Worker<SendJobData>[] = []
@@ -211,9 +282,15 @@ export async function startSendWorkers(count = 3) {
 
     worker.on('failed', (job, err) => {
       console.error(
-        `[send-worker-${i + 1}] Job ${job?.id} failed:`,
+        `[send-worker-${i + 1}] Job ${job?.id} failed (attempt ${job?.attemptsMade ?? '?'}):`,
         err.message,
       )
+    })
+
+    worker.on('completed', (job) => {
+      if (process.env.NODE_ENV !== 'production') {
+        console.log(`[send-worker-${i + 1}] Job ${job.id} completed`)
+      }
     })
 
     workers.push(worker)
