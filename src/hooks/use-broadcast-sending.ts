@@ -29,6 +29,8 @@ interface BroadcastPayload {
   template: MessageTemplate;
   audience: AudienceConfig;
   variables: Record<string, VariableMapping>;
+  /** Public URL for header media — required when template.header_type is image/video/document. */
+  headerMediaUrl?: string;
 }
 
 interface UseBroadcastSendingReturn {
@@ -210,6 +212,11 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
           template_name: payload.template.name,
           template_language: payload.template.language ?? 'en_US',
           template_variables: payload.variables,
+          header_media_url: payload.headerMediaUrl ?? null,
+          header_media_type:
+            payload.headerMediaUrl && payload.template.header_type !== 'text'
+              ? payload.template.header_type
+              : null,
           audience_filter: {
             type: payload.audience.type,
             tagIds: payload.audience.tagIds,

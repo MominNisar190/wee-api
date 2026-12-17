@@ -120,6 +120,8 @@ export interface SendTemplateMessageArgs {
   templateName: string
   language?: string
   params?: string[]
+  /** Public URL for header media (image/video/document templates). */
+  headerMedia?: { type: 'image' | 'video' | 'document'; url: string }
   /** Meta's message_id of the message being replied to. */
   contextMessageId?: string
 }
@@ -138,6 +140,7 @@ export async function sendTemplateMessage(
     templateName,
     language = 'en_US',
     params,
+    headerMedia,
     contextMessageId,
   } = args
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
@@ -147,13 +150,31 @@ export async function sendTemplateMessage(
     language: { code: language },
   }
 
+  const components: Record<string, unknown>[] = []
+
+  // Header component — required for image/video/document templates
+  if (headerMedia?.url) {
+    components.push({
+      type: 'header',
+      parameters: [
+        {
+          type: headerMedia.type,
+          [headerMedia.type]: { link: headerMedia.url },
+        },
+      ],
+    })
+  }
+
+  // Body component — text variable parameters
   if (params && params.length > 0) {
-    template.components = [
-      {
-        type: 'body',
-        parameters: params.map((p) => ({ type: 'text', text: String(p) })),
-      },
-    ]
+    components.push({
+      type: 'body',
+      parameters: params.map((p) => ({ type: 'text', text: String(p) })),
+    })
+  }
+
+  if (components.length > 0) {
+    template.components = components
   }
 
   const body: Record<string, unknown> = {

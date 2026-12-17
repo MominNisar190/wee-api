@@ -32,6 +32,10 @@ export interface SendJobData {
   userId: string
   /** Attempt number — incremented on retry for backoff calculation. */
   attempt: number
+  /** Public URL for the header media (image/video/document templates). */
+  headerMediaUrl?: string
+  /** Header media type — mirrors MessageTemplate.header_type. */
+  headerMediaType?: 'image' | 'video' | 'document'
 }
 
 // ── Singleton queue instances ──────────────────────────────────────────────

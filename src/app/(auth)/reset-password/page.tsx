@@ -6,7 +6,8 @@ import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { MessageSquare, CheckCircle } from "lucide-react";
+import { CheckCircle } from "lucide-react";
+import { Logo } from "@/components/ui/logo";
 
 export default function ResetPasswordPage() {
   const router = useRouter();
@@ -68,10 +69,7 @@ export default function ResetPasswordPage() {
       <div className="w-full max-w-sm">
         {/* Logo */}
         <div className="mb-8 flex flex-col items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl"
-            style={{ background: "linear-gradient(135deg, oklch(0.60 0.22 280), oklch(0.58 0.20 254))" }}>
-            <MessageSquare className="h-6 w-6 text-white" />
-          </div>
+          <Logo size={48} uid="reset" />
           <span className="text-xl font-bold gradient-text">WEE API</span>
         </div>
 

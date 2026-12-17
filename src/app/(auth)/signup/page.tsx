@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MessageSquare, CheckCircle, Zap, Shield, BarChart3 } from "lucide-react";
+import { Logo } from "@/components/ui/logo";
 
 const features = [
   { icon: MessageSquare, text: "Unified WhatsApp inbox" },
@@ -93,10 +94,7 @@ export default function SignupPage() {
 
         <div className="relative z-10 max-w-sm text-center">
           <div className="mb-8 flex justify-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl glow-primary"
-              style={{ background: "linear-gradient(135deg, oklch(0.60 0.22 280), oklch(0.60 0.20 200))" }}>
-              <MessageSquare className="h-8 w-8 text-white" />
-            </div>
+            <Logo size={64} uid="signup-desktop" />
           </div>
           <h1 className="text-4xl font-bold text-white mb-3">
             <span className="gradient-text">WEE API</span>
@@ -120,10 +118,7 @@ export default function SignupPage() {
       {/* Right form panel */}
       <div className="flex flex-1 flex-col items-center justify-center px-6 py-12">
         <div className="lg:hidden mb-8 flex flex-col items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl glow-primary"
-            style={{ background: "linear-gradient(135deg, oklch(0.60 0.22 280), oklch(0.60 0.20 200))" }}>
-            <MessageSquare className="h-6 w-6 text-white" />
-          </div>
+          <Logo size={48} uid="signup-mobile" />
           <span className="text-xl font-bold gradient-text">WEE API</span>
         </div>
 
@@ -186,6 +181,13 @@ export default function SignupPage() {
             Already have an account?{" "}
             <Link href="/login" className="text-primary hover:text-primary/80 font-medium transition-colors">
               Sign in
+            </Link>
+          </p>
+
+          <p className="mt-4 text-center text-xs text-muted-foreground">
+            By creating an account you agree to our{" "}
+            <Link href="/privacy-policy" className="text-primary hover:text-primary/80 transition-colors">
+              Privacy Policy
             </Link>
           </p>
         </div>

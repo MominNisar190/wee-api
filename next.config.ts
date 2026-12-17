@@ -121,7 +121,12 @@ const nextConfig: NextConfig = {
         // assets (nosniff matters there) and /api/* (HSTS + referrer-
         // policy don't hurt).
         source: "/:path*",
-        headers: [...SECURITY_HEADERS],
+        headers: [
+          ...SECURITY_HEADERS,
+          // Bypass ngrok's browser interstitial page when accessing
+          // via ngrok tunnel during development.
+          { key: "ngrok-skip-browser-warning", value: "true" },
+        ],
       },
     ];
   },

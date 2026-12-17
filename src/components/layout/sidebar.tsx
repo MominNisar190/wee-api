@@ -22,7 +22,10 @@ import {
   Sun,
   Moon,
   FileText,
+  ArrowRightLeft,
+  History,
 } from "lucide-react";
+import { Logo } from "@/components/ui/logo";
 import {
   Avatar,
   AvatarFallback,
@@ -47,15 +50,32 @@ interface NavItem {
   beta?: boolean;
 }
 
-const navItems: NavItem[] = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/inbox", label: "Inbox", icon: MessageSquare },
-  { href: "/contacts", label: "Contacts", icon: Users },
-  { href: "/templates", label: "Templates", icon: FileText },
-  { href: "/pipelines", label: "Pipelines", icon: GitBranch },
-  { href: "/broadcasts", label: "Broadcasts", icon: Radio },
-  { href: "/automations", label: "Automations", icon: Zap },
-  { href: "/flows", label: "Flows", icon: Workflow, beta: true },
+interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
+const navGroups: NavGroup[] = [
+  {
+    label: "Main",
+    items: [
+      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/inbox", label: "Inbox", icon: MessageSquare },
+      { href: "/contacts", label: "Contacts", icon: Users },
+      { href: "/templates", label: "Templates", icon: FileText },
+      { href: "/pipelines", label: "Pipelines", icon: GitBranch },
+      { href: "/broadcasts", label: "Broadcasts", icon: Radio },
+      { href: "/automations", label: "Automations", icon: Zap },
+      { href: "/flows", label: "Flows", icon: Workflow, beta: true },
+    ],
+  },
+  {
+    label: "WhatsApp Tools",
+    items: [
+      { href: "/whatsapp-tools/template-transfer", label: "Template Transfer", icon: ArrowRightLeft },
+      { href: "/whatsapp-tools/history", label: "Transfer History", icon: History },
+    ],
+  },
 ];
 
 const bottomNavItems = [
@@ -127,13 +147,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
         {/* Logo row */}
         <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-sidebar-border px-4">
           <Link href="/dashboard" className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg glow-primary"
-              style={{ background: "linear-gradient(135deg, oklch(0.60 0.22 280), oklch(0.58 0.20 254))" }}>
-              <MessageSquare className="h-4 w-4 text-white" />
-            </div>
-            <span className="text-sm font-bold tracking-tight text-foreground">
-              WEE <span className="gradient-text">API</span>
-            </span>
+            <Logo size={32} iconOnly={false} uid="sidebar" />
           </Link>
           <div className="flex items-center gap-1">
             {/* Dark / Light toggle */}
@@ -158,48 +172,61 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
 
         {/* Main navigation */}
         <nav className="flex-1 overflow-y-auto px-3 py-4">
-          <ul className="flex flex-col gap-0.5">
-            {navItems.map((item) => {
-              const isActive =
-                pathname === item.href ||
-                (item.href !== "/dashboard" && pathname.startsWith(item.href));
+          {navGroups.map((group, groupIdx) => (
+            <div key={group.label}>
+              {/* Group label — skip on the first group to stay clean */}
+              {groupIdx > 0 && (
+                <>
+                  <div className="my-3 border-t border-sidebar-border" />
+                  <p className="mb-1.5 px-3 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+                    {group.label}
+                  </p>
+                </>
+              )}
+              <ul className="flex flex-col gap-0.5">
+                {group.items.map((item) => {
+                  const isActive =
+                    pathname === item.href ||
+                    (item.href !== "/dashboard" && pathname.startsWith(item.href));
 
-              const showUnreadDot =
-                item.href === "/inbox" && totalUnread > 0 && !isActive;
+                  const showUnreadDot =
+                    item.href === "/inbox" && totalUnread > 0 && !isActive;
 
-              return (
-                <li key={item.href}>
-                  <Link
-                    href={item.href}
-                    className={cn(
-                      "flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-150 lg:py-2",
-                      isActive
-                        ? "text-white shadow-sm"
-                        : "text-slate-400 hover:bg-sidebar-accent hover:text-white",
-                    )}
-                    style={isActive ? {
-                      background: "linear-gradient(135deg, oklch(0.60 0.22 280 / 0.25), oklch(0.58 0.20 254 / 0.15))",
-                      borderLeft: "2px solid oklch(0.60 0.22 280)",
-                    } : {}}
-                  >
-                    <item.icon className={cn("h-4 w-4", isActive && "text-primary")} />
-                    <span className="flex-1">{item.label}</span>
-                    {item.beta && (
-                      <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-300">
-                        Beta
-                      </span>
-                    )}
-                    {showUnreadDot && (
-                      <span className="relative flex h-2 w-2">
-                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
-                        <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
-                      </span>
-                    )}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
+                  return (
+                    <li key={item.href}>
+                      <Link
+                        href={item.href}
+                        className={cn(
+                          "flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-150 lg:py-2",
+                          isActive
+                            ? "text-white shadow-sm"
+                            : "text-slate-400 hover:bg-sidebar-accent hover:text-white",
+                        )}
+                        style={isActive ? {
+                          background: "linear-gradient(135deg, oklch(0.60 0.22 280 / 0.25), oklch(0.58 0.20 254 / 0.15))",
+                          borderLeft: "2px solid oklch(0.60 0.22 280)",
+                        } : {}}
+                      >
+                        <item.icon className={cn("h-4 w-4", isActive && "text-primary")} />
+                        <span className="flex-1">{item.label}</span>
+                        {item.beta && (
+                          <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-300">
+                            Beta
+                          </span>
+                        )}
+                        {showUnreadDot && (
+                          <span className="relative flex h-2 w-2">
+                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
+                            <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
+                          </span>
+                        )}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
 
           <div className="my-4 border-t border-sidebar-border" />
 

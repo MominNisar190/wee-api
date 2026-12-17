@@ -47,6 +47,8 @@ async function processSend(job: Job<SendJobData>) {
     templateName,
     templateLanguage,
     userId,
+    headerMediaUrl,
+    headerMediaType,
   } = job.data
 
   const db = supabaseAdmin()
@@ -94,6 +96,10 @@ async function processSend(job: Job<SendJobData>) {
         templateName,
         language: templateLanguage,
         params,
+        headerMedia:
+          headerMediaUrl && headerMediaType
+            ? { type: headerMediaType, url: headerMediaUrl }
+            : undefined,
       })
       sentMessageId = result.messageId
       lastError = null

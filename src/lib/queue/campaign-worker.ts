@@ -7,6 +7,7 @@
  *   3. Resolve template variables per contact
  *   4. Enqueue one send job per valid recipient
  *   5. Update broadcast status to 'sending'
+ *   6. Bulk-create inbox conversations + messages (one batch, not per-job)
  *
  * This runs server-side so the browser tab can close immediately after
  * the user clicks "Send".
@@ -23,6 +24,126 @@ function supabaseAdmin() {
   return createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
+  )
+}
+
+/**
+ * Bulk-create inbox conversations + template messages for all broadcast recipients.
+ * Accepts pre-resolved contactId+params so no extra DB lookups are needed.
+ * 200 recipients = ~4 DB queries total.
+ */
+async function bulkWriteInbox(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  userId: string,
+  templateName: string,
+  items: { contactId: string; params: string[] }[],
+) {
+  if (items.length === 0) return
+
+  console.log(`[campaign-worker] bulkWriteInbox: writing ${items.length} inbox conversations`)
+
+  // 1. Fetch template body once
+  const { data: tmpl } = await db
+    .from('message_templates')
+    .select('body_text')
+    .eq('user_id', userId)
+    .eq('name', templateName)
+    .maybeSingle()
+
+  const fallbackBody = `[template: ${templateName}]`
+  const contactIds = items.map((i) => i.contactId)
+
+  // 2. Find existing conversations for these contacts in one query
+  const { data: existingConvs } = await db
+    .from('conversations')
+    .select('id, contact_id')
+    .eq('user_id', userId)
+    .in('contact_id', contactIds)
+
+  const contactIdToConvId = new Map<string, string>()
+  for (const conv of existingConvs ?? []) {
+    contactIdToConvId.set(conv.contact_id, conv.id)
+  }
+
+  const now = new Date().toISOString()
+
+  // 3. Create conversations for contacts that don't have one yet — bulk insert
+  const newConvContactIds = contactIds.filter((id) => !contactIdToConvId.has(id))
+
+  if (newConvContactIds.length > 0) {
+    const newConvRows = newConvContactIds.map((contactId) => ({
+      user_id: userId,
+      contact_id: contactId,
+      status: 'open',
+      last_message_text: tmpl?.body_text ?? fallbackBody,
+      last_message_at: now,
+    }))
+
+    const CHUNK = 500
+    for (let i = 0; i < newConvRows.length; i += CHUNK) {
+      const { data: created, error: convErr } = await db
+        .from('conversations')
+        .insert(newConvRows.slice(i, i + CHUNK))
+        .select('id, contact_id')
+      if (convErr) {
+        console.error('[campaign-worker] bulkWriteInbox: conversation insert error:', convErr.message)
+      }
+      for (const conv of created ?? []) {
+        contactIdToConvId.set(conv.contact_id, conv.id)
+      }
+    }
+  }
+
+  // 4. Bulk-insert template messages — one per item
+  const messageRows: Record<string, unknown>[] = []
+  for (const item of items) {
+    const conversationId = contactIdToConvId.get(item.contactId)
+    if (!conversationId) continue
+
+    const bodyText = tmpl?.body_text
+      ? tmpl.body_text.replace(/\{\{(\d+)\}\}/g, (_: string, raw: string) => {
+          const idx = Number(raw) - 1
+          return item.params[idx] != null ? String(item.params[idx]) : `{{${raw}}}`
+        })
+      : fallbackBody
+
+    messageRows.push({
+      conversation_id: conversationId,
+      sender_type: 'agent',
+      content_type: 'template',
+      content_text: bodyText,
+      template_name: templateName,
+      status: 'sent',
+      created_at: now,
+    })
+  }
+
+  if (messageRows.length > 0) {
+    const CHUNK = 500
+    for (let i = 0; i < messageRows.length; i += CHUNK) {
+      const { error: msgErr } = await db.from('messages').insert(messageRows.slice(i, i + CHUNK))
+      if (msgErr) {
+        console.error('[campaign-worker] bulkWriteInbox: message insert error:', msgErr.message)
+      }
+    }
+  }
+
+  // 5. Update last_message_text on pre-existing conversations
+  const existingConvIds = (existingConvs ?? []).map((c: { id: string }) => c.id)
+  if (existingConvIds.length > 0) {
+    await db
+      .from('conversations')
+      .update({
+        last_message_text: tmpl?.body_text ?? fallbackBody,
+        last_message_at: now,
+        updated_at: now,
+      })
+      .in('id', existingConvIds)
+  }
+
+  console.log(
+    `[campaign-worker] bulkWriteInbox done: ${messageRows.length}/${items.length} messages written`,
   )
 }
 
@@ -56,8 +177,8 @@ async function processCampaign(job: Job<CampaignJobData>) {
 
   // 3. Load custom field values for all contacts
   const contactIds = recipients
-    .map((r) => r.contact?.id)
-    .filter((id): id is string => Boolean(id))
+    .map((r: { contact?: { id: string } }) => r.contact?.id)
+    .filter((id: string | undefined): id is string => Boolean(id))
 
   const customValueIndex = new Map<string, Map<string, string>>()
   if (contactIds.length > 0) {
@@ -82,6 +203,10 @@ async function processCampaign(job: Job<CampaignJobData>) {
     { type: 'static' | 'field' | 'custom_field'; value: string }
   >
 
+  const headerMediaUrl: string | undefined = broadcast.header_media_url || undefined
+  const headerMediaType: 'image' | 'video' | 'document' | undefined =
+    broadcast.header_media_type || undefined
+
   const sendQueue = getSendQueue()
   let enqueued = 0
   let skipped = 0
@@ -91,7 +216,6 @@ async function processCampaign(job: Job<CampaignJobData>) {
   for (const recipient of recipients) {
     const contact = recipient.contact as Contact | null
     if (!contact?.phone) {
-      // Mark as failed immediately — no phone to send to
       await db
         .from('broadcast_recipients')
         .update({ status: 'failed', error_message: 'No phone number' })
@@ -127,6 +251,8 @@ async function processCampaign(job: Job<CampaignJobData>) {
         templateLanguage: broadcast.template_language ?? 'en_US',
         userId,
         attempt: 0,
+        headerMediaUrl,
+        headerMediaType,
       },
     })
     enqueued++
@@ -144,6 +270,21 @@ async function processCampaign(job: Job<CampaignJobData>) {
     .update({ status: 'sending' })
     .eq('id', broadcastId)
 
+  // 6. Bulk-write inbox conversations + messages — one batch for all recipients.
+  //    Pass recipients directly so bulkWriteInbox doesn't need to re-fetch contacts.
+  //    Fire-and-forget: inbox write failure must not block the broadcast.
+  const inboxItems = jobBatch.map((j) => {
+    const recipient = recipients.find((r: { id: string }) => r.id === j.data.recipientId)
+    return {
+      contactId: (recipient?.contact as Contact | null)?.id ?? '',
+      params: j.data.params,
+    }
+  }).filter((item) => item.contactId)
+
+  bulkWriteInbox(db, userId, broadcast.template_name, inboxItems).catch(
+    (err) => console.error('[campaign-worker] bulkWriteInbox failed:', err),
+  )
+
   return { enqueued, skipped }
 }
 
@@ -153,7 +294,7 @@ export function startCampaignWorker() {
     processCampaign,
     {
       connection: getRedis(),
-      concurrency: 2, // campaigns are heavy — keep low
+      concurrency: 2,
     },
   )
 

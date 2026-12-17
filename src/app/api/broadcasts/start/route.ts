@@ -40,6 +40,8 @@ export async function POST(request: Request) {
       template_name,
       template_language,
       template_variables,
+      header_media_url,
+      header_media_type,
       audience_filter,
       contacts,
     } = body
@@ -63,6 +65,8 @@ export async function POST(request: Request) {
         template_name,
         template_language: template_language ?? 'en_US',
         template_variables: template_variables ?? {},
+        header_media_url: header_media_url ?? null,
+        header_media_type: header_media_type ?? null,
         audience_filter: audience_filter ?? {},
         status: 'queued',
         total_recipients: contacts.length,
