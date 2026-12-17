@@ -114,7 +114,11 @@ async function bulkWriteInbox(
       content_type: 'template',
       content_text: bodyText,
       template_name: templateName,
-      status: 'sent',
+      // Use 'sending' — not 'sent'. The actual send has not happened yet;
+      // the send worker will update this to 'sent'/'failed' via the webhook
+      // status update path once Meta confirms delivery. Writing 'sent' here
+      // would falsely mark messages as delivered before the API call even runs.
+      status: 'sending',
       created_at: now,
     })
   }
