@@ -33,6 +33,7 @@ import {
   recordSendResult,
   getNextSendDelay,
 } from './adaptive-rate'
+import { isFinalAttemptInProcessor } from './attempts'
 
 function supabaseAdmin() {
   return createClient(
@@ -172,6 +173,13 @@ async function processSend(job: Job<SendJobData>) {
   const success = !!sentMessageId
 
   // ── DB write: status AFTER confirmed send result ───────────────────────────
+  // A recipient reaches a terminal state on success, on a non-retryable
+  // error, or on the final BullMQ attempt. On intermediate retryable
+  // attempts it stays `pending` so aggregate counts aren't polluted.
+  const maxAttempts = job.opts?.attempts
+  const finalAttempt = isFinalAttemptInProcessor(job.attemptsMade, maxAttempts)
+  const reachedTerminal = success || isNonRetryable || finalAttempt
+
   if (success) {
     await db
       .from('broadcast_recipients')
@@ -182,31 +190,25 @@ async function processSend(job: Job<SendJobData>) {
         error_message: null,
       })
       .eq('id', recipientId)
+  } else if (reachedTerminal) {
+    await db
+      .from('broadcast_recipients')
+      .update({
+        status: 'failed',
+        error_message: lastError ?? 'Unknown error',
+      })
+      .eq('id', recipientId)
   } else {
-    // Write `failed` only on the last BullMQ attempt or for non-retryable errors.
-    // On intermediate retryable attempts, leave the recipient as `pending` so
-    // aggregate counts (via the DB trigger) are not prematurely incremented.
-    //
-    // job.attemptsMade is incremented before the processor runs:
-    //   first execution  → attemptsMade = 1
-    //   second execution → attemptsMade = 2
-    //   third execution  → attemptsMade = 3  (= maxAttempts → last)
-    const maxAttempts = job.opts?.attempts ?? 3
-    const isLastAttempt = job.attemptsMade >= maxAttempts || isNonRetryable
+    console.warn(
+      `[send-worker] Recipient ${recipientId} attempt ${job.attemptsMade + 1}/${maxAttempts ?? 1} failed: ${lastError} — will retry`,
+    )
+  }
 
-    if (isLastAttempt) {
-      await db
-        .from('broadcast_recipients')
-        .update({
-          status: 'failed',
-          error_message: lastError ?? 'Unknown error',
-        })
-        .eq('id', recipientId)
-    } else {
-      console.warn(
-        `[send-worker] Recipient ${recipientId} attempt ${job.attemptsMade}/${maxAttempts} failed: ${lastError} — will retry`,
-      )
-    }
+  // Mirror the terminal result onto the inbox copy of this message so the
+  // shared inbox doesn't show it as `sending` forever. Writing message_id
+  // lets later webhook status events (delivered/read) find the row.
+  if (reachedTerminal) {
+    await syncInboxMessage(db, recipientId, success ? sentMessageId : null)
   }
 
   // ── Adaptive rate: record result EXACTLY ONCE ─────────────────────────────
@@ -215,62 +217,83 @@ async function processSend(job: Job<SendJobData>) {
   const { state, delayMs } = await recordSendResult(redis, broadcastId, success)
   await recordSendResult(redis, `user:${userId}`, success)
 
-  if (!success) {
-    if (state.paused) {
-      console.warn(
-        `[send-worker] Broadcast ${broadcastId} paused due to error spike.`,
-      )
-    }
-    // Throw for retryable errors AFTER recording the rate result
-    if (!isNonRetryable) {
-      throw new Error(lastError ?? 'Send failed — will retry')
-    }
-    // Non-retryable: return normally (job is done, no retry needed)
-    return { success: false, phone, messageId: null }
+  if (state.paused) {
+    console.warn(`[send-worker] Broadcast ${broadcastId} paused due to error spike.`)
   }
 
-  // ── Success path: apply delay and check for broadcast finalization ─────────
-  if (state.paused) {
-    console.warn(
-      `[send-worker] Broadcast ${broadcastId} paused due to error spike. Resuming in ${Math.round(delayMs / 1000)}s`,
-    )
+  // Finalize on every terminal path — including failures. Previously only
+  // the success path finalized, so a broadcast whose last recipient failed
+  // stayed `sending` forever.
+  if (reachedTerminal) {
+    await finalizeBroadcastIfDone(db, broadcastId)
+  }
+
+  if (!success) {
+    // Throw so BullMQ retries; on the final attempt BullMQ moves the job to
+    // `failed` instead (the recipient row is already terminal).
+    if (!isNonRetryable && !finalAttempt) {
+      throw new Error(lastError ?? 'Send failed — will retry')
+    }
+    return { success: false, phone, messageId: null }
   }
 
   if (delayMs > 0) {
     await sleep(delayMs)
   }
 
-  // Finalize broadcast status when all recipients are done.
-  // Use DB count (not Redis) to avoid the concurrent-worker race.
-  // The `.in('status', ['sending', 'queued'])` guard on the UPDATE means
-  // the first worker to reach pendingCount=0 wins; others are no-ops.
-  const { count: pendingCount } = await db
+  return { success: true, phone, messageId: sentMessageId }
+}
+
+/**
+ * Update the inbox message row that campaign-worker created for this
+ * recipient (linked by broadcast_recipient_id, migration 018).
+ * Best-effort: inbox bookkeeping must never fail the send job.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function syncInboxMessage(db: any, recipientId: string, wamid: string | null) {
+  const update = wamid
+    ? { status: 'sent', message_id: wamid }
+    : { status: 'failed' }
+  const { error } = await db
+    .from('messages')
+    .update(update)
+    .eq('broadcast_recipient_id', recipientId)
+    .eq('status', 'sending')
+  if (error) {
+    console.error(`[send-worker] inbox sync failed for recipient ${recipientId}:`, error.message)
+  }
+}
+
+/**
+ * Mark the broadcast sent/failed once no recipient is `pending`.
+ * The `.in('status', ['sending','queued'])` guard makes concurrent workers
+ * safe: the first UPDATE wins, later ones match zero rows.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function finalizeBroadcastIfDone(db: any, broadcastId: string) {
+  const { count: pendingCount, error: countErr } = await db
     .from('broadcast_recipients')
     .select('id', { count: 'exact', head: true })
     .eq('broadcast_id', broadcastId)
     .eq('status', 'pending')
 
-  if ((pendingCount ?? 1) === 0) {
-    await db.rpc('recompute_broadcast_counts', { bid: broadcastId })
+  if (countErr || (pendingCount ?? 1) !== 0) return
 
-    const { data: stats } = await db
-      .from('broadcasts')
-      .select('total_recipients, sent_count, failed_count')
-      .eq('id', broadcastId)
-      .single()
+  await db.rpc('recompute_broadcast_counts', { bid: broadcastId })
 
-    if (stats) {
-      const finalStatus =
-        stats.failed_count === stats.total_recipients ? 'failed' : 'sent'
-      await db
-        .from('broadcasts')
-        .update({ status: finalStatus })
-        .eq('id', broadcastId)
-        .in('status', ['sending', 'queued'])
-    }
-  }
+  const { data: stats } = await db
+    .from('broadcasts')
+    .select('total_recipients, sent_count, failed_count')
+    .eq('id', broadcastId)
+    .single()
 
-  return { success: true, phone, messageId: sentMessageId }
+  if (!stats) return
+  const finalStatus = stats.failed_count === stats.total_recipients ? 'failed' : 'sent'
+  await db
+    .from('broadcasts')
+    .update({ status: finalStatus })
+    .eq('id', broadcastId)
+    .in('status', ['sending', 'queued'])
 }
 
 /**

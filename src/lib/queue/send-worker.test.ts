@@ -9,6 +9,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { isRetryableError } from './send-worker'
+import { isFinalAttemptInProcessor } from './attempts'
 
 // ─── isRetryableError classification ─────────────────────────────────────────
 
@@ -154,30 +155,58 @@ describe('all-variants-not-allowed → non-retryable (Bug 3)', () => {
   })
 })
 
-// ─── Bug 4: isLastAttempt / DB-status consistency ─────────────────────────────
+// ─── Bug 4: terminal-state decision uses verified BullMQ semantics ────────────
+// The earlier version of these tests assumed attemptsMade = 1 on the first
+// run. BullMQ 5.x increments attemptsMade AFTER the processor finishes, so
+// inside the processor it is 0, 1, 2 for attempts 1, 2, 3. See attempts.ts.
 
-describe('isLastAttempt / DB-status consistency (Bug 4)', () => {
-  function isLastAttempt(attemptsMade: number, maxAttempts: number, isNonRetryable: boolean) {
-    return attemptsMade >= maxAttempts || isNonRetryable
+describe('terminal-state decision inside processSend (Bug 4)', () => {
+  function reachedTerminal(success: boolean, isNonRetryable: boolean, attemptsMade: number, max: number) {
+    return success || isNonRetryable || isFinalAttemptInProcessor(attemptsMade, max)
   }
 
-  it('attempt 1 of 3 retryable → NOT last (keep pending)', () => {
-    expect(isLastAttempt(1, 3, false)).toBe(false)
+  it('attempt 1 of 3 (attemptsMade=0) retryable → keep pending', () => {
+    expect(reachedTerminal(false, false, 0, 3)).toBe(false)
   })
-  it('attempt 2 of 3 retryable → NOT last (keep pending)', () => {
-    expect(isLastAttempt(2, 3, false)).toBe(false)
+  it('attempt 2 of 3 (attemptsMade=1) retryable → keep pending', () => {
+    expect(reachedTerminal(false, false, 1, 3)).toBe(false)
   })
-  it('attempt 3 of 3 retryable → last (write failed)', () => {
-    expect(isLastAttempt(3, 3, false)).toBe(true)
+  it('attempt 3 of 3 (attemptsMade=2) retryable → write failed', () => {
+    expect(reachedTerminal(false, false, 2, 3)).toBe(true)
   })
-  it('attempt 1 of 3 non-retryable → last immediately (write failed)', () => {
-    expect(isLastAttempt(1, 3, true)).toBe(true)
+  it('non-retryable on attempt 1 → write failed immediately', () => {
+    expect(reachedTerminal(false, true, 0, 3)).toBe(true)
   })
-  it('attempt 2 of 3 non-retryable → last (write failed)', () => {
-    expect(isLastAttempt(2, 3, true)).toBe(true)
+  it('success is always terminal', () => {
+    expect(reachedTerminal(true, false, 0, 3)).toBe(true)
   })
-  it('single-attempt queue first run → last', () => {
-    expect(isLastAttempt(1, 1, false)).toBe(true)
+  it('job with no attempts option (BullMQ default 1) → first run is final', () => {
+    expect(reachedTerminal(false, false, 0, undefined as unknown as number)).toBe(true)
+  })
+})
+
+// ─── Finalization runs on failure paths too ───────────────────────────────────
+
+describe('send-worker finalizes broadcasts on failure paths', () => {
+  it('calls finalizeBroadcastIfDone before the retry throw / failure return', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/queue/send-worker.ts'), 'utf8')
+    const body = src.slice(src.indexOf('async function processSend'), src.indexOf('async function syncInboxMessage'))
+    const finalizeAt = body.indexOf('finalizeBroadcastIfDone(db, broadcastId)')
+    const throwAt = body.indexOf("throw new Error(lastError ?? 'Send failed")
+    const failReturnAt = body.indexOf('return { success: false')
+    expect(finalizeAt).toBeGreaterThan(-1)
+    expect(finalizeAt).toBeLessThan(throwAt)
+    expect(finalizeAt).toBeLessThan(failReturnAt)
+  })
+
+  it('syncs the inbox message row on terminal results', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/queue/send-worker.ts'), 'utf8')
+    expect(src).toMatch(/\.eq\('broadcast_recipient_id', recipientId\)/)
+    expect(src).toMatch(/syncInboxMessage\(db, recipientId, success \? sentMessageId : null\)/)
   })
 })
 

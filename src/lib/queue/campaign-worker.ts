@@ -14,7 +14,8 @@
  */
 import { Worker, type Job } from 'bullmq'
 import { createClient } from '@supabase/supabase-js'
-import { getRedis, getBullMQConnection } from './redis'
+import { getBullMQConnection } from './redis'
+import { isFinalAttemptInFailedEvent } from './attempts'
 import { getSendQueue, type CampaignJobData, type SendJobData } from './broadcast-queue'
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils'
 import { resolveVariables } from '@/lib/broadcasts/resolve-variables'
@@ -37,7 +38,7 @@ async function bulkWriteInbox(
   db: any,
   userId: string,
   templateName: string,
-  items: { contactId: string; params: string[] }[],
+  items: { contactId: string; recipientId: string; params: string[] }[],
 ) {
   if (items.length === 0) return
 
@@ -110,6 +111,9 @@ async function bulkWriteInbox(
 
     messageRows.push({
       conversation_id: conversationId,
+      // Links this inbox row to its recipient so send-worker can set
+      // message_id + status after the real send (migration 018).
+      broadcast_recipient_id: item.recipientId,
       sender_type: 'agent',
       content_type: 'template',
       content_text: bodyText,
@@ -126,7 +130,14 @@ async function bulkWriteInbox(
   if (messageRows.length > 0) {
     const CHUNK = 500
     for (let i = 0; i < messageRows.length; i += CHUNK) {
-      const { error: msgErr } = await db.from('messages').insert(messageRows.slice(i, i + CHUNK))
+      // Upsert + ignoreDuplicates on the unique broadcast_recipient_id index:
+      // a retried campaign job must not create a second inbox row.
+      const { error: msgErr } = await db
+        .from('messages')
+        .upsert(messageRows.slice(i, i + CHUNK), {
+          onConflict: 'broadcast_recipient_id',
+          ignoreDuplicates: true,
+        })
       if (msgErr) {
         console.error('[campaign-worker] bulkWriteInbox: message insert error:', msgErr.message)
       }
@@ -295,32 +306,44 @@ async function processCampaign(job: Job<CampaignJobData>) {
     enqueued++
   }
 
-  // Bulk enqueue in chunks of 500
+  // 5. Write inbox conversations + messages BEFORE enqueueing any send.
+  //    Previously this ran fire-and-forget after addBulk, so a fast send
+  //    could finish before its inbox row existed and the send worker's
+  //    status update would match nothing. Awaiting here removes that race.
+  //    Inbox failure is logged but must not block the broadcast.
+  const recipientById = new Map(
+    recipients.map((r: { id: string; contact?: Contact | null }) => [r.id, r]),
+  )
+  const inboxItems = jobBatch
+    .map((j) => {
+      const recipient = recipientById.get(j.data.recipientId) as
+        | { contact?: Contact | null }
+        | undefined
+      return {
+        contactId: recipient?.contact?.id ?? '',
+        recipientId: j.data.recipientId,
+        params: j.data.params,
+      }
+    })
+    .filter((item) => item.contactId)
+
+  try {
+    await bulkWriteInbox(db, userId, broadcast.template_name, inboxItems)
+  } catch (err) {
+    console.error('[campaign-worker] bulkWriteInbox failed:', err)
+  }
+
+  // 6. Bulk enqueue in chunks of 500 (jobId = send:<recipientId> dedupes retries)
   const CHUNK = 500
   for (let i = 0; i < jobBatch.length; i += CHUNK) {
     await sendQueue.addBulk(jobBatch.slice(i, i + CHUNK))
   }
 
-  // 5. Update broadcast status
+  // 7. Update broadcast status
   await db
     .from('broadcasts')
     .update({ status: 'sending' })
     .eq('id', broadcastId)
-
-  // 6. Bulk-write inbox conversations + messages — one batch for all recipients.
-  //    Pass recipients directly so bulkWriteInbox doesn't need to re-fetch contacts.
-  //    Fire-and-forget: inbox write failure must not block the broadcast.
-  const inboxItems = jobBatch.map((j) => {
-    const recipient = recipients.find((r: { id: string }) => r.id === j.data.recipientId)
-    return {
-      contactId: (recipient?.contact as Contact | null)?.id ?? '',
-      params: j.data.params,
-    }
-  }).filter((item) => item.contactId)
-
-  bulkWriteInbox(db, userId, broadcast.template_name, inboxItems).catch(
-    (err) => console.error('[campaign-worker] bulkWriteInbox failed:', err),
-  )
 
   return { enqueued, skipped }
 }
@@ -340,14 +363,25 @@ export function startCampaignWorker() {
   })
 
   worker.on('failed', (job, err) => {
-    console.error(`[campaign-worker] ${job?.data.broadcastId} failed:`, err.message)
-    if (job) {
-      const db = supabaseAdmin()
-      db.from('broadcasts')
-        .update({ status: 'failed' })
-        .eq('id', job.data.broadcastId)
-        .then(() => {})
-    }
+    if (!job) return
+    const final = isFinalAttemptInFailedEvent(job.attemptsMade, job.opts?.attempts)
+    console.error(
+      `[campaign-worker] ${job.data.broadcastId} attempt ${job.attemptsMade}/${job.opts?.attempts ?? 1} failed${final ? ' (final)' : ' — will retry'}:`,
+      err.message,
+    )
+    // BullMQ emits 'failed' on EVERY failed attempt, including ones it is
+    // about to retry. Only mark the broadcast failed once retries are
+    // exhausted, otherwise a transient error shows the campaign as failed
+    // while it is still being retried.
+    if (!final) return
+    supabaseAdmin()
+      .from('broadcasts')
+      .update({ status: 'failed' })
+      .eq('id', job.data.broadcastId)
+      .in('status', ['queued', 'sending'])
+      .then(({ error }) => {
+        if (error) console.error('[campaign-worker] could not mark broadcast failed:', error.message)
+      })
   })
 
   return worker
