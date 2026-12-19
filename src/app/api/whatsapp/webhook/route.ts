@@ -583,6 +583,24 @@ async function processMessage(
     .eq('sender_type', 'customer')
   const isFirstInboundMessage = (priorCustomerMsgCount ?? 0) === 0
 
+  // ── Idempotency guard ────────────────────────────────────────────────────
+  // Meta delivers webhooks at-least-once. Check whether this wamid has
+  // already been processed before inserting. If the index (migration 016)
+  // is in place, the INSERT itself would also fail with a unique-constraint
+  // error — but checking first avoids wasted DB round-trips (contact
+  // lookup, conversation lookup) on replay and prevents double-firing
+  // of automations/flows.
+  const { data: existing } = await supabaseAdmin()
+    .from('messages')
+    .select('id')
+    .eq('message_id', message.id)
+    .maybeSingle()
+
+  if (existing) {
+    console.log(`[webhook] duplicate wamid ${message.id} — skipping`)
+    return
+  }
+
   const { error: msgError } = await supabaseAdmin().from('messages').insert({
     conversation_id: conversation.id,
     sender_type: 'customer',

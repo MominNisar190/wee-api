@@ -91,9 +91,12 @@ async function processSend(job: Job<SendJobData>) {
   const redis = getRedis()
 
   // Respect adaptive pause before sending
+  // Check both per-broadcast and per-user (phone-number-level) rate state
   const pauseDelay = await getNextSendDelay(redis, broadcastId)
-  if (pauseDelay > 0) {
-    await sleep(pauseDelay)
+  const userPauseDelay = await getNextSendDelay(redis, `user:${userId}`)
+  const effectivePause = Math.max(pauseDelay, userPauseDelay)
+  if (effectivePause > 0) {
+    await sleep(effectivePause)
   }
 
   // Load WhatsApp config (cached in Redis for 60s to avoid N+1 DB reads)
@@ -207,10 +210,10 @@ async function processSend(job: Job<SendJobData>) {
   }
 
   // ── Adaptive rate: record result EXACTLY ONCE ─────────────────────────────
-  // This must come AFTER the DB write and BEFORE the throw, so the rate
-  // controller always gets exactly one signal per job execution regardless
-  // of success/failure/retryable path.
+  // Record against both the broadcast-level and user-level (phone-number-level)
+  // rate state so concurrent campaigns share the same send rate budget.
   const { state, delayMs } = await recordSendResult(redis, broadcastId, success)
+  await recordSendResult(redis, `user:${userId}`, success)
 
   if (!success) {
     if (state.paused) {
