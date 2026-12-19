@@ -34,6 +34,7 @@ import {
   Trash2,
   Archive,
   ArchiveRestore,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -120,6 +121,7 @@ const RECIPIENT_STATUSES: readonly RecipientStatus[] = [
   'read',
   'replied',
   'failed',
+  'cancelled',
 ];
 
 /**
@@ -156,8 +158,32 @@ export default function BroadcastDetailPage() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   const isArchived = broadcast?.status === 'archived';
+  const canCancel = ['queued', 'scheduled', 'sending', 'paused'].includes(broadcast?.status ?? '');
+
+  async function handleCancel() {
+    setCancelling(true);
+    try {
+      const res = await fetch(`/api/broadcasts/${broadcastId}/cancel`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error ?? 'Failed to cancel broadcast');
+      } else {
+        toast.success(
+          `Broadcast cancelled. ${data.cancelledRecipients ?? 0} unsent message${data.cancelledRecipients === 1 ? '' : 's'} stopped.`,
+        );
+      }
+    } catch {
+      toast.error('Failed to cancel broadcast');
+    } finally {
+      setCancelling(false);
+      setConfirmCancel(false);
+      fetchData(true);
+    }
+  }
 
   async function handleArchive() {
     if (!broadcast) return;
@@ -353,9 +379,53 @@ export default function BroadcastDetailPage() {
               <span>
                 Created {new Date(broadcast.created_at).toLocaleDateString()}
               </span>
+              {broadcast.status === 'scheduled' && broadcast.scheduled_at && (
+                <>
+                  <span>-</span>
+                  <span className="text-blue-400">
+                    Sends {new Date(broadcast.scheduled_at).toLocaleString()}
+                  </span>
+                </>
+              )}
             </div>
           </div>
         </div>
+
+        {/* Cancel button — queued / scheduled / sending only */}
+        {canCancel && (
+          confirmCancel ? (
+            <div className="flex items-center gap-2 rounded-md border border-orange-500/30 bg-orange-500/10 px-3 py-1.5 text-sm">
+              <span className="text-orange-300">Stop unsent messages?</span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirmCancel(false)}
+                disabled={cancelling}
+                className="h-7 border-slate-700 bg-transparent text-slate-300 hover:bg-slate-800"
+              >
+                Keep
+              </Button>
+              <Button
+                size="sm"
+                onClick={handleCancel}
+                disabled={cancelling}
+                className="h-7 bg-orange-600 text-white hover:bg-orange-700 disabled:opacity-50"
+              >
+                {cancelling ? 'Cancelling…' : 'Cancel broadcast'}
+              </Button>
+            </div>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirmCancel(true)}
+              className="border-orange-500/30 bg-transparent text-orange-400 hover:bg-orange-500/10"
+            >
+              <XCircle className="h-3.5 w-3.5" />
+              Cancel
+            </Button>
+          )
+        )}
 
         {/* Archive / Restore button */}
         <Button

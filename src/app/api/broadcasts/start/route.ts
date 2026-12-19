@@ -20,6 +20,7 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { enqueueCampaign } from '@/lib/queue/broadcast-queue'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
+import { parseScheduledAt } from '@/lib/broadcasts/schedule'
 
 const INSERT_BATCH = 200
 
@@ -49,7 +50,13 @@ export async function POST(request: Request) {
       header_media_type,
       audience_filter,
       contacts,
+      scheduled_at,
     } = body
+
+    const schedule = parseScheduledAt(scheduled_at)
+    if (!schedule.ok) {
+      return NextResponse.json({ error: schedule.error }, { status: 400 })
+    }
 
     if (!name?.trim()) {
       return NextResponse.json({ error: 'name is required' }, { status: 400 })
@@ -73,7 +80,8 @@ export async function POST(request: Request) {
         header_media_url: header_media_url ?? null,
         header_media_type: header_media_type ?? null,
         audience_filter: audience_filter ?? {},
-        status: 'queued',
+        status: schedule.scheduled ? 'scheduled' : 'queued',
+        scheduled_at: schedule.scheduled ? schedule.at.toISOString() : null,
         total_recipients: contacts.length,
         sent_count: 0,
         delivered_count: 0,
@@ -116,13 +124,23 @@ export async function POST(request: Request) {
       }
     }
 
-    // 3. Enqueue campaign job with deduplication — safe to retry
-    await enqueueCampaign(broadcast.id, user.id)
+    // 3. Enqueue campaign job (deduplicated by jobId). Scheduled broadcasts
+    //    become a BullMQ delayed job that fires at scheduled_at.
+    try {
+      await enqueueCampaign(broadcast.id, user.id, schedule.scheduled ? schedule.delayMs : 0)
+    } catch (err) {
+      // Without a queued job nothing would ever send this broadcast. Mark it
+      // failed so the UI doesn't show a campaign that is silently stuck.
+      await supabase.from('broadcasts').update({ status: 'failed' }).eq('id', broadcast.id)
+      throw err
+    }
 
     return NextResponse.json({
       success: true,
       broadcastId: broadcast.id,
-      message: 'Campaign started successfully',
+      status: schedule.scheduled ? 'scheduled' : 'queued',
+      scheduledAt: schedule.scheduled ? schedule.at.toISOString() : null,
+      message: schedule.scheduled ? 'Campaign scheduled' : 'Campaign started successfully',
       totalRecipients: contacts.length,
     })
   } catch (err) {

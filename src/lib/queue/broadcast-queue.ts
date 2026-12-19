@@ -77,9 +77,15 @@ export function getSendQueue(): Queue<SendJobData> {
   return _sendQueue
 }
 
+/**
+ * Enqueue the campaign (fan-out) job. `delayMs` > 0 makes it a BullMQ
+ * delayed job: Redis holds it until the scheduled time, so a scheduled
+ * broadcast survives worker restarts.
+ */
 export async function enqueueCampaign(
   broadcastId: string,
   userId: string,
+  delayMs = 0,
 ): Promise<void> {
   const q = getCampaignQueue()
   await q.add(
@@ -88,8 +94,35 @@ export async function enqueueCampaign(
     {
       jobId: `campaign:${broadcastId}`,
       priority: 1,
+      ...(delayMs > 0 ? { delay: delayMs } : {}),
     },
   )
+}
+
+/**
+ * Best-effort removal of a cancelled broadcast's queued jobs.
+ * Jobs that a worker is already processing can't be removed; those are
+ * stopped by the workers' own status checks (recipient no longer
+ * 'pending', broadcast 'cancelled'). Returns how many jobs were removed.
+ */
+export async function removeBroadcastJobs(
+  broadcastId: string,
+  recipientIds: string[],
+): Promise<number> {
+  let removed = 0
+  const tryRemove = async (q: Queue<CampaignJobData> | Queue<SendJobData>, id: string) => {
+    try {
+      removed += (await q.remove(id)) ? 1 : 0
+    } catch {
+      // Locked by an active worker — the worker-side status check handles it.
+    }
+  }
+  await tryRemove(getCampaignQueue(), `campaign:${broadcastId}`)
+  const sendQueue = getSendQueue()
+  for (const id of recipientIds) {
+    await tryRemove(sendQueue, `send:${id}`)
+  }
+  return removed
 }
 
 export function getSendQueueEvents(): QueueEvents {

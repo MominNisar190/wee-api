@@ -91,6 +91,19 @@ async function processSend(job: Job<SendJobData>) {
   const db = supabaseAdmin()
   const redis = getRedis()
 
+  // Only send to a recipient that is still 'pending'. This stops sends for
+  // cancelled broadcasts (cancel flips pending → cancelled) and makes a
+  // duplicate or replayed job for an already-sent recipient a no-op.
+  const { data: recipientRow, error: recipientErr } = await db
+    .from('broadcast_recipients')
+    .select('status')
+    .eq('id', recipientId)
+    .maybeSingle()
+  if (recipientErr) throw new Error(`Recipient lookup failed: ${recipientErr.message}`)
+  if (!recipientRow || recipientRow.status !== 'pending') {
+    return { success: false, phone, messageId: null, skipped: recipientRow?.status ?? 'missing' }
+  }
+
   // Respect adaptive pause before sending
   // Check both per-broadcast and per-user (phone-number-level) rate state
   const pauseDelay = await getNextSendDelay(redis, broadcastId)

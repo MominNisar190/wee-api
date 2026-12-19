@@ -31,6 +31,8 @@ interface BroadcastPayload {
   variables: Record<string, VariableMapping>;
   /** Public URL for header media — required when template.header_type is image/video/document. */
   headerMediaUrl?: string;
+  /** ISO 8601 time to send at. Omit to send now. */
+  scheduledAt?: string;
 }
 
 interface UseBroadcastSendingReturn {
@@ -224,6 +226,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
             excludeTagIds: payload.audience.excludeTagIds,
           },
           contacts: contacts.map((c) => ({ id: c.id, phone: c.phone, name: c.name ?? null })),
+          scheduled_at: payload.scheduledAt ?? null,
         }),
       });
 
@@ -231,6 +234,15 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
       if (!res.ok) throw new Error(data.error || 'Failed to start campaign');
 
       const broadcastId: string = data.broadcastId;
+
+      // A scheduled broadcast won't make progress until its send time, so
+      // there is nothing to poll for.
+      if (data.status === 'scheduled') {
+        setProgress(100);
+        setIsProcessing(false);
+        return broadcastId;
+      }
+
       setProgress(30);
 
       // Step 3: Poll progress from server — updates UI while workers run
@@ -245,7 +257,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
           setProgress(Math.max(30, status.progress_pct));
 
           // Stop polling when done
-          if (status.status === 'sent' || status.status === 'failed') {
+          if (status.status === 'sent' || status.status === 'failed' || status.status === 'cancelled') {
             if (pollRef.current) {
               clearInterval(pollRef.current);
               pollRef.current = null;

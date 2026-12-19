@@ -198,8 +198,8 @@ export interface Deal {
   assignee?: Profile;
 }
 
-export type BroadcastStatus = 'draft' | 'queued' | 'scheduled' | 'sending' | 'paused' | 'sent' | 'failed' | 'archived';
-export type RecipientStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed';
+export type BroadcastStatus = 'draft' | 'queued' | 'scheduled' | 'sending' | 'paused' | 'sent' | 'failed' | 'archived' | 'cancelled';
+export type RecipientStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed' | 'cancelled';
 
 export interface Broadcast {
   id: string;

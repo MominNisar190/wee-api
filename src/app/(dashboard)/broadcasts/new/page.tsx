@@ -42,11 +42,12 @@ export default function NewBroadcastPage() {
   const [headerMediaUrl, setHeaderMediaUrl] = useState('');
   const [name, setName] = useState('');
 
-  async function handleSend() {
+  async function handleSend(scheduledAt?: string) {
     if (!template) return;
 
     try {
       const broadcastId = await createAndSendBroadcast({
+        scheduledAt,
         name,
         template,
         audience: {
@@ -60,7 +61,11 @@ export default function NewBroadcastPage() {
         headerMediaUrl: headerMediaUrl || undefined,
       });
       // Redirect immediately — workers run in background
-      toast.success('Campaign started successfully! Processing in background.');
+      toast.success(
+        scheduledAt
+          ? `Broadcast scheduled for ${new Date(scheduledAt).toLocaleString()}.`
+          : 'Campaign started successfully! Processing in background.',
+      );
       router.push(`/broadcasts/${broadcastId}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Broadcast failed';

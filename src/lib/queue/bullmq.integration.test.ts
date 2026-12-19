@@ -100,6 +100,28 @@ describe.skipIf(!url)('BullMQ integration (real Redis)', () => {
     expect(await queue.getWaitingCount()).toBe(1)
   })
 
+  it('a delayed (scheduled) job does not run before its delay and runs after it', async () => {
+    const { queue, queueName } = setup('delayed')
+    const startedAt = Date.now()
+    const ran = new Promise<number>((resolve) => {
+      startWorker(queueName, async () => { resolve(Date.now() - startedAt) })
+    })
+    await queue.add('campaign', {}, { jobId: 'campaign:b1', delay: 1_500 })
+    expect(await queue.getDelayedCount()).toBe(1)
+    const elapsed = await ran
+    expect(elapsed).toBeGreaterThanOrEqual(1_400)
+  }, 20_000)
+
+  it('removing a delayed job (cancel) means it never runs', async () => {
+    const { queue, queueName } = setup('cancel')
+    let ran = false
+    startWorker(queueName, async () => { ran = true })
+    await queue.add('campaign', {}, { jobId: 'campaign:b2', delay: 1_000 })
+    expect(await queue.remove('campaign:b2')).toBe(1)
+    await new Promise((r) => setTimeout(r, 2_000))
+    expect(ran).toBe(false)
+  }, 20_000)
+
   it('a job left active by a crashed worker is recovered by a new worker', async () => {
     const { queue, queueName } = setup('recovery')
     // Worker 1 takes the job and never finishes (simulated crash: we close

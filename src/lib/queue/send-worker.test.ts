@@ -195,7 +195,9 @@ describe('send-worker finalizes broadcasts on failure paths', () => {
     const body = src.slice(src.indexOf('async function processSend'), src.indexOf('async function syncInboxMessage'))
     const finalizeAt = body.indexOf('finalizeBroadcastIfDone(db, broadcastId)')
     const throwAt = body.indexOf("throw new Error(lastError ?? 'Send failed")
-    const failReturnAt = body.indexOf('return { success: false')
+    // Exact string: the early "recipient not pending" return also starts
+    // with `return { success: false` but ends with `skipped: ...`.
+    const failReturnAt = body.indexOf('return { success: false, phone, messageId: null }')
     expect(finalizeAt).toBeGreaterThan(-1)
     expect(finalizeAt).toBeLessThan(throwAt)
     expect(finalizeAt).toBeLessThan(failReturnAt)

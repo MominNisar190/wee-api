@@ -171,10 +171,15 @@ async function processCampaign(job: Job<CampaignJobData>) {
     .from('broadcasts')
     .select('*')
     .eq('id', broadcastId)
-    .single()
+    .maybeSingle()
 
-  if (bcErr || !broadcast) {
-    throw new Error(`Broadcast ${broadcastId} not found: ${bcErr?.message}`)
+  // A DB error is transient → throw so BullMQ retries.
+  if (bcErr) throw new Error(`Failed to load broadcast ${broadcastId}: ${bcErr.message}`)
+  // Deleted, cancelled or otherwise not runnable → nothing to do. Retrying
+  // would not change the outcome, so return instead of throwing.
+  if (!broadcast) return { enqueued: 0, skipped: 'deleted' }
+  if (!['queued', 'scheduled', 'sending'].includes(broadcast.status)) {
+    return { enqueued: 0, skipped: broadcast.status }
   }
 
   // 2. Load recipients with contacts
@@ -215,7 +220,11 @@ async function processCampaign(job: Job<CampaignJobData>) {
         .single()
       if (stats) {
         const finalStatus = stats.failed_count === stats.total_recipients ? 'failed' : 'sent'
-        await db.from('broadcasts').update({ status: finalStatus }).eq('id', broadcastId)
+        await db
+          .from('broadcasts')
+          .update({ status: finalStatus })
+          .eq('id', broadcastId)
+          .in('status', ['queued', 'scheduled', 'sending'])
       }
     }
     // If not all terminal yet, send workers will finalize — just return
@@ -311,14 +320,13 @@ async function processCampaign(job: Job<CampaignJobData>) {
   //    could finish before its inbox row existed and the send worker's
   //    status update would match nothing. Awaiting here removes that race.
   //    Inbox failure is logged but must not block the broadcast.
-  const recipientById = new Map(
-    recipients.map((r: { id: string; contact?: Contact | null }) => [r.id, r]),
+  type RecipientWithContact = { id: string; contact?: Contact | null }
+  const recipientById = new Map<string, RecipientWithContact>(
+    (recipients as RecipientWithContact[]).map((r): [string, RecipientWithContact] => [r.id, r]),
   )
   const inboxItems = jobBatch
     .map((j) => {
-      const recipient = recipientById.get(j.data.recipientId) as
-        | { contact?: Contact | null }
-        | undefined
+      const recipient = recipientById.get(j.data.recipientId)
       return {
         contactId: recipient?.contact?.id ?? '',
         recipientId: j.data.recipientId,
@@ -339,11 +347,13 @@ async function processCampaign(job: Job<CampaignJobData>) {
     await sendQueue.addBulk(jobBatch.slice(i, i + CHUNK))
   }
 
-  // 7. Update broadcast status
+  // 7. Update broadcast status. Guarded so a cancel that landed during
+  //    fan-out (status 'cancelled') is not overwritten back to 'sending'.
   await db
     .from('broadcasts')
     .update({ status: 'sending' })
     .eq('id', broadcastId)
+    .in('status', ['queued', 'scheduled'])
 
   return { enqueued, skipped }
 }

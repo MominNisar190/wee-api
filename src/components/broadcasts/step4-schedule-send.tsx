@@ -12,9 +12,8 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog';
-import { ArrowLeft, Send, Loader2, Users, Save } from 'lucide-react';
+import { ArrowLeft, Send, Loader2, Users, Save, CalendarClock } from 'lucide-react';
 
 interface AudienceConfig {
   type: string;
@@ -28,7 +27,8 @@ interface Step4Props {
   onNameChange: (name: string) => void;
   template: MessageTemplate;
   audience: AudienceConfig;
-  onSend: () => void;
+  /** Called with an ISO time when scheduling, or nothing to send now. */
+  onSend: (scheduledAt?: string) => void;
   onSaveDraft?: () => void;
   onBack: () => void;
   isProcessing: boolean;
@@ -49,6 +49,28 @@ export function Step4ScheduleSend({
   const [showConfirm, setShowConfirm] = useState(false);
   const [estimatedReach, setEstimatedReach] = useState<number>(0);
   const [loadingReach, setLoadingReach] = useState(true);
+  const [mode, setMode] = useState<'now' | 'later'>('now');
+  // Value of the <input type="datetime-local">, in the browser's local time.
+  const [scheduleLocal, setScheduleLocal] = useState('');
+
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const scheduleDate = scheduleLocal ? new Date(scheduleLocal) : null;
+  const hasValidDate = !!scheduleDate && !Number.isNaN(scheduleDate.getTime());
+  const canSubmit = !!name.trim() && !isProcessing && (mode === 'now' || hasValidDate);
+
+  /**
+   * Same rules the server enforces (lib/broadcasts/schedule.ts): at least
+   * 1 minute ahead, at most 30 days. Checked at click time, not in render,
+   * because it depends on the current time.
+   */
+  function validateSchedule(): string | null {
+    if (mode !== 'later') return null;
+    if (!hasValidDate) return 'Pick a date and time';
+    const lead = scheduleDate!.getTime() - Date.now();
+    if (lead < 60_000) return 'Must be at least 1 minute from now';
+    if (lead > 30 * 24 * 60 * 60 * 1000) return 'Must be within the next 30 days';
+    return null;
+  }
 
   useEffect(() => {
     async function calculateReach() {
@@ -155,6 +177,52 @@ export function Step4ScheduleSend({
         </div>
       </div>
 
+      {/* When to send */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
+        <p className="text-sm font-medium text-white">When to send</p>
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="When to send">
+          {([
+            { key: 'now', label: 'Send now', icon: Send },
+            { key: 'later', label: 'Schedule for later', icon: CalendarClock },
+          ] as const).map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              type="button"
+              role="radio"
+              aria-checked={mode === key}
+              onClick={() => { setMode(key); setScheduleError(null); }}
+              disabled={isProcessing}
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors ${
+                mode === key
+                  ? 'border-primary/30 bg-primary/10 text-primary'
+                  : 'border-slate-700 text-slate-400 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              {label}
+            </button>
+          ))}
+        </div>
+        {mode === 'later' && (
+          <div className="space-y-1">
+            <label htmlFor="schedule-at" className="block text-xs text-slate-400">
+              Send at (your local time)
+            </label>
+            <Input
+              id="schedule-at"
+              type="datetime-local"
+              value={scheduleLocal}
+              onChange={(e) => { setScheduleLocal(e.target.value); setScheduleError(null); }}
+              className="max-w-xs border-slate-700 bg-slate-800 text-white"
+            />
+            {scheduleError && <p className="text-xs text-red-400">{scheduleError}</p>}
+            <p className="text-xs text-slate-500">
+              Contacts are captured now. Anyone added to the audience later won&apos;t be included.
+            </p>
+          </div>
+        )}
+      </div>
+
       {/* Processing overlay */}
       {isProcessing && (
         <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
@@ -198,27 +266,35 @@ export function Step4ScheduleSend({
             </Button>
           )}
 
-          <Dialog open={showConfirm} onOpenChange={setShowConfirm}>
-          <DialogTrigger
-            render={
-              <Button
-                disabled={!name.trim() || isProcessing}
-                className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-              />
-            }
+          <Button
+            disabled={!canSubmit}
+            onClick={() => {
+              const err = validateSchedule();
+              setScheduleError(err);
+              if (!err) setShowConfirm(true);
+            }}
+            className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
           >
-            <Send className="h-4 w-4" />
-            Send Broadcast
-          </DialogTrigger>
+            {mode === 'later' ? <CalendarClock className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+            {mode === 'later' ? 'Schedule Broadcast' : 'Send Broadcast'}
+          </Button>
+          <Dialog open={showConfirm} onOpenChange={setShowConfirm}>
           <DialogContent className="border-slate-700 bg-slate-900 sm:max-w-md">
             <DialogHeader>
-              <DialogTitle className="text-white">Confirm Broadcast</DialogTitle>
+              <DialogTitle className="text-white">
+                {mode === 'later' ? 'Confirm Schedule' : 'Confirm Broadcast'}
+              </DialogTitle>
               <DialogDescription className="text-slate-400">
-                You are about to send this broadcast to{' '}
+                {mode === 'later' ? 'This broadcast will be sent to ' : 'You are about to send this broadcast to '}
                 <span className="font-medium text-white">{estimatedReach.toLocaleString()}</span>{' '}
                 contacts using the{' '}
-                <span className="font-medium text-white">{template.name}</span> template.
-                This action cannot be undone.
+                <span className="font-medium text-white">{template.name}</span> template
+                {mode === 'later' && scheduleDate ? (
+                  <> on <span className="font-medium text-white">{scheduleDate.toLocaleString()}</span>.
+                    You can cancel it from the broadcast page until then.</>
+                ) : (
+                  <>. You can cancel it while it is sending, but messages already delivered can&apos;t be recalled.</>
+                )}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
@@ -231,13 +307,20 @@ export function Step4ScheduleSend({
               </Button>
               <Button
                 onClick={() => {
+                  // Re-check: time may have passed while the dialog was open.
+                  const err = validateSchedule();
+                  if (err) {
+                    setScheduleError(err);
+                    setShowConfirm(false);
+                    return;
+                  }
                   setShowConfirm(false);
-                  onSend();
+                  onSend(mode === 'later' && scheduleDate ? scheduleDate.toISOString() : undefined);
                 }}
                 className="bg-primary text-primary-foreground hover:bg-primary/90"
               >
-                <Send className="h-4 w-4" />
-                Confirm & Send
+                {mode === 'later' ? <CalendarClock className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+                {mode === 'later' ? 'Confirm & Schedule' : 'Confirm & Send'}
               </Button>
             </DialogFooter>
           </DialogContent>
