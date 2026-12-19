@@ -1,0 +1,372 @@
+/**
+ * Campaign + send worker integration tests against a real Postgres
+ * (PGlite) with all migrations, triggers and SQL functions applied.
+ *
+ * The production processors (processCampaign, processSend), the cancel
+ * route and the webhook processor run unmodified. Swapped out:
+ *   - Supabase HTTP client → local adapter over PGlite;
+ *   - Meta Cloud API       → vi.fn (no message is ever sent);
+ *   - BullMQ send queue    → in-memory list, deduped by jobId like BullMQ;
+ *   - Redis (rate state, config cache) → in-memory map.
+ * Real-Redis BullMQ semantics (retries, delays, stalled-job recovery) are
+ * covered separately by bullmq.integration.test.ts (needs REDIS_TEST_URL).
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Job } from 'bullmq'
+import type { PGlite } from '@electric-sql/pglite'
+import {
+  all,
+  createFakeSupabase,
+  createMigratedDb,
+  one,
+  seedBroadcast,
+  seedUser,
+  type FakeSupabase,
+  type QueryHook,
+} from '@/test/pglite-supabase'
+import type { CampaignJobData, SendJobData } from './broadcast-queue'
+
+const h = vi.hoisted(() => ({
+  client: null as unknown as FakeSupabase,
+  userClient: null as unknown as FakeSupabase,
+  redis: new Map<string, string>(),
+  queue: new Map<string, { name: string; data: unknown; opts: { jobId: string } }>(),
+}))
+
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: () => ({
+    from: (t: string) => h.client.from(t),
+    rpc: (fn: string, args?: Record<string, unknown>) => h.client.rpc(fn, args),
+  }),
+}))
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: async () => h.userClient,
+}))
+vi.mock('./redis', () => ({
+  getRedis: () => ({
+    get: async (k: string) => h.redis.get(k) ?? null,
+    set: async (k: string, v: string) => {
+      h.redis.set(k, v)
+      return 'OK'
+    },
+  }),
+  getBullMQConnection: () => ({}),
+}))
+vi.mock('./broadcast-queue', () => ({
+  getSendQueue: () => ({
+    addBulk: async (jobs: Array<{ name: string; data: unknown; opts: { jobId: string } }>) => {
+      // BullMQ ignores an add whose jobId already exists.
+      for (const j of jobs) if (!h.queue.has(j.opts.jobId)) h.queue.set(j.opts.jobId, j)
+    },
+  }),
+  removeBroadcastJobs: vi.fn(async () => 0),
+}))
+vi.mock('@/lib/whatsapp/meta-api', () => ({
+  sendTemplateMessage: vi.fn(),
+  getMediaUrl: vi.fn(),
+}))
+vi.mock('@/lib/flows/engine', () => ({ dispatchInboundToFlows: vi.fn(async () => ({ consumed: false })) }))
+vi.mock('@/lib/automations/engine', () => ({ runAutomationsForTrigger: vi.fn(async () => undefined) }))
+
+import { encrypt } from '@/lib/whatsapp/encryption'
+import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
+import { processCampaign } from './campaign-worker'
+import { processSend } from './send-worker'
+import { processWebhook } from '@/lib/whatsapp/webhook-processor'
+import { POST as cancelRoute } from '@/app/api/broadcasts/[id]/cancel/route'
+
+const metaSend = vi.mocked(sendTemplateMessage)
+
+let db: PGlite
+let userId: string
+let hook: QueryHook | undefined
+let wamidSeq = 0
+
+function campaignJob(broadcastId: string): Job<CampaignJobData> {
+  return { data: { broadcastId, userId }, opts: { attempts: 3 }, attemptsMade: 0 } as unknown as Job<CampaignJobData>
+}
+
+function sendJob(data: SendJobData, attemptsMade = 0): Job<SendJobData> {
+  return { data, opts: { attempts: 3 }, attemptsMade } as unknown as Job<SendJobData>
+}
+
+function queuedFor(broadcastId: string): SendJobData[] {
+  return [...h.queue.values()]
+    .map((j) => j.data as SendJobData)
+    .filter((d) => d.broadcastId === broadcastId)
+}
+
+/** Run every queued send job once (attempt 0), retrying up to 3 attempts like BullMQ. */
+async function drain(broadcastId: string) {
+  for (const data of queuedFor(broadcastId)) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await processSend(sendJob(data, attempt))
+        break
+      } catch {
+        // retryable failure → BullMQ would reschedule
+      }
+    }
+  }
+}
+
+function okSend() {
+  metaSend.mockImplementation(async () => ({ messageId: `wamid.W${++wamidSeq}` }) as never)
+}
+
+async function broadcast(id: string) {
+  return one<{ status: string; sent_count: number; delivered_count: number; failed_count: number }>(
+    db,
+    'SELECT status, sent_count, delivered_count, failed_count FROM broadcasts WHERE id = $1',
+    [id],
+  )
+}
+
+async function recipients(broadcastId: string) {
+  return all<{ id: string; status: string; whatsapp_message_id: string | null; error_message: string | null }>(
+    db,
+    'SELECT id, status, whatsapp_message_id, error_message FROM broadcast_recipients WHERE broadcast_id = $1 ORDER BY contact_phone',
+    [broadcastId],
+  )
+}
+
+async function inbox(broadcastId: string) {
+  return all<{ status: string; message_id: string | null }>(
+    db,
+    `SELECT m.status, m.message_id FROM messages m
+       JOIN broadcast_recipients r ON r.id = m.broadcast_recipient_id
+      WHERE r.broadcast_id = $1`,
+    [broadcastId],
+  )
+}
+
+let phoneSeq = 0
+function phones(n: number) {
+  return Array.from({ length: n }, () => `1555${String(++phoneSeq).padStart(7, '0')}`)
+}
+
+beforeAll(async () => {
+  db = await createMigratedDb()
+  h.client = createFakeSupabase(db, { hook: (i) => hook?.(i) })
+  userId = await seedUser(db, encrypt('meta-token'), 'PNID-workers')
+  h.userClient = createFakeSupabase(db, { userId })
+  await db.query(
+    `INSERT INTO message_templates (user_id, name, body_text, status) VALUES ($1, 'hello_world', 'Hi {{1}}', 'Approved')`,
+    [userId],
+  )
+}, 60_000)
+
+afterAll(async () => {
+  await db?.close()
+})
+
+beforeEach(() => {
+  hook = undefined
+  h.redis.clear()
+  metaSend.mockReset()
+})
+
+describe('send success and inbox sync', () => {
+  it('fans out, sends, links inbox rows and finalizes the broadcast', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(3))
+    okSend()
+
+    const result = await processCampaign(campaignJob(broadcastId))
+    expect(result).toMatchObject({ enqueued: 3, skipped: 0 })
+    expect((await broadcast(broadcastId)).status).toBe('sending')
+    expect((await inbox(broadcastId)).map((m) => m.status)).toEqual(['sending', 'sending', 'sending'])
+
+    await drain(broadcastId)
+
+    expect(metaSend).toHaveBeenCalledTimes(3)
+    const recs = await recipients(broadcastId)
+    expect(recs.every((r) => r.status === 'sent' && r.whatsapp_message_id)).toBe(true)
+    const msgs = await inbox(broadcastId)
+    expect(msgs.every((m) => m.status === 'sent' && m.message_id)).toBe(true)
+    expect(new Set(msgs.map((m) => m.message_id))).toEqual(new Set(recs.map((r) => r.whatsapp_message_id)))
+    expect(await broadcast(broadcastId)).toMatchObject({ status: 'sent', sent_count: 3, failed_count: 0 })
+  })
+
+  it('a delivered webhook that arrives before the worker writes the wamid is not lost', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(1))
+    metaSend.mockImplementation(async () => {
+      const wamid = `wamid.RACE${++wamidSeq}`
+      // Meta's webhook beats the worker's DB write.
+      await processWebhook({
+        entry: [{ id: 'W', changes: [{ field: 'messages', value: {
+          messaging_product: 'whatsapp',
+          metadata: { display_phone_number: '1', phone_number_id: 'PNID-workers' },
+          statuses: [{ id: wamid, status: 'delivered', timestamp: '1700000000', recipient_id: 'x' }],
+        } }] }],
+      })
+      return { messageId: wamid } as never
+    })
+
+    await processCampaign(campaignJob(broadcastId))
+    await drain(broadcastId)
+
+    const [rec] = await recipients(broadcastId)
+    expect(rec.status).toBe('delivered')
+    const [msg] = await inbox(broadcastId)
+    expect(msg.status).toBe('delivered')
+    expect(await broadcast(broadcastId)).toMatchObject({ sent_count: 1, delivered_count: 1 })
+  })
+})
+
+describe('failures and retries', () => {
+  it('retryable error: stays pending and inbox stays sending until a later attempt succeeds', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(1))
+    await processCampaign(campaignJob(broadcastId))
+    const [data] = queuedFor(broadcastId)
+
+    metaSend.mockRejectedValueOnce(new Error('(#131000) Something went wrong — HTTP 500'))
+    await expect(processSend(sendJob(data, 0))).rejects.toThrow(/Something went wrong/)
+    expect((await recipients(broadcastId))[0].status).toBe('pending')
+    expect((await inbox(broadcastId))[0].status).toBe('sending')
+    expect((await broadcast(broadcastId)).status).toBe('sending')
+
+    okSend()
+    await processSend(sendJob(data, 1))
+    expect((await recipients(broadcastId))[0].status).toBe('sent')
+    expect((await broadcast(broadcastId)).status).toBe('sent')
+  })
+
+  it('retryable error on the final attempt: recipient + inbox failed, broadcast finalized failed', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(1))
+    await processCampaign(campaignJob(broadcastId))
+    const [data] = queuedFor(broadcastId)
+    metaSend.mockRejectedValue(new Error('network timeout'))
+
+    await expect(processSend(sendJob(data, 0))).rejects.toThrow()
+    await expect(processSend(sendJob(data, 1))).rejects.toThrow()
+    await expect(processSend(sendJob(data, 2))).resolves.toMatchObject({ success: false })
+
+    const [rec] = await recipients(broadcastId)
+    expect(rec).toMatchObject({ status: 'failed', error_message: 'network timeout' })
+    expect((await inbox(broadcastId))[0].status).toBe('failed')
+    expect(await broadcast(broadcastId)).toMatchObject({ status: 'failed', failed_count: 1 })
+  })
+
+  it('non-retryable error fails immediately without retrying', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(2))
+    await processCampaign(campaignJob(broadcastId))
+    metaSend
+      .mockResolvedValueOnce({ messageId: `wamid.NR${++wamidSeq}` } as never)
+      .mockRejectedValueOnce(new Error('(#132001) Template name does not exist in the translation'))
+
+    await drain(broadcastId)
+
+    expect(metaSend).toHaveBeenCalledTimes(2)
+    const statuses = (await recipients(broadcastId)).map((r) => r.status).sort()
+    expect(statuses).toEqual(['failed', 'sent'])
+    expect(await broadcast(broadcastId)).toMatchObject({ status: 'sent', sent_count: 1, failed_count: 1 })
+  })
+
+  it('an invalid phone is failed at fan-out and never sent', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, ['123'])
+    const result = await processCampaign(campaignJob(broadcastId))
+    expect(result).toMatchObject({ enqueued: 0, skipped: 1 })
+    expect((await recipients(broadcastId))[0]).toMatchObject({ status: 'failed', error_message: 'Invalid phone number format' })
+    expect(metaSend).not.toHaveBeenCalled()
+  })
+})
+
+describe('restart and redelivery', () => {
+  it('a send job redelivered after the worker restarted does not send twice', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(1))
+    await processCampaign(campaignJob(broadcastId))
+    const [data] = queuedFor(broadcastId)
+    okSend()
+
+    await processSend(sendJob(data, 0))
+    // Stalled-job recovery hands the same job to a fresh worker.
+    const again = await processSend(sendJob(data, 0))
+
+    expect(again).toMatchObject({ success: false, skipped: 'sent' })
+    expect(metaSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('a campaign job re-run after a crash does not duplicate jobs or inbox rows', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(3))
+    await processCampaign(campaignJob(broadcastId))
+    await processCampaign(campaignJob(broadcastId)) // crash after addBulk → retried
+
+    expect(queuedFor(broadcastId)).toHaveLength(3)
+    expect(await inbox(broadcastId)).toHaveLength(3)
+
+    okSend()
+    await drain(broadcastId)
+    expect(metaSend).toHaveBeenCalledTimes(3)
+    expect((await broadcast(broadcastId)).status).toBe('sent')
+  })
+})
+
+describe('cancellation', () => {
+  it('cancel during fan-out: nothing is sent, recipients cancelled, inbox rows failed', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(3))
+    let cancelled = false
+    hook = async ({ table, op }) => {
+      // Cancel lands after recipients were loaded but before the inbox
+      // rows are written and jobs enqueued.
+      if (!cancelled && table === 'messages' && op === 'upsert') {
+        cancelled = true
+        const res = await cancelRoute(new Request('http://x', { method: 'POST' }), {
+          params: Promise.resolve({ id: broadcastId }),
+        })
+        expect(res.status).toBe(200)
+      }
+    }
+
+    await processCampaign(campaignJob(broadcastId))
+    hook = undefined
+    expect(cancelled).toBe(true)
+    expect((await broadcast(broadcastId)).status).toBe('cancelled') // not flipped back to sending
+
+    okSend()
+    await drain(broadcastId)
+
+    expect(metaSend).not.toHaveBeenCalled()
+    expect((await recipients(broadcastId)).every((r) => r.status === 'cancelled')).toBe(true)
+    expect((await inbox(broadcastId)).every((m) => m.status === 'failed')).toBe(true)
+    expect((await broadcast(broadcastId)).status).toBe('cancelled')
+  })
+
+  it('cancel mid-send keeps already-sent recipients and stops the rest', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(3))
+    await processCampaign(campaignJob(broadcastId))
+    okSend()
+    const jobs = queuedFor(broadcastId)
+    await processSend(sendJob(jobs[0]))
+
+    const res = await cancelRoute(new Request('http://x', { method: 'POST' }), {
+      params: Promise.resolve({ id: broadcastId }),
+    })
+    expect(res.status).toBe(200)
+    await processSend(sendJob(jobs[1]))
+    await processSend(sendJob(jobs[2]))
+
+    expect(metaSend).toHaveBeenCalledTimes(1)
+    const statuses = (await recipients(broadcastId)).map((r) => r.status).sort()
+    expect(statuses).toEqual(['cancelled', 'cancelled', 'sent'])
+    expect(await broadcast(broadcastId)).toMatchObject({ status: 'cancelled', sent_count: 1 })
+  })
+})
+
+describe('concurrency', () => {
+  it('two campaigns for the same user run concurrently without cross-talk', async () => {
+    const a = await seedBroadcast(db, userId, phones(4))
+    const b = await seedBroadcast(db, userId, phones(3))
+    okSend()
+
+    await Promise.all([processCampaign(campaignJob(a.broadcastId)), processCampaign(campaignJob(b.broadcastId))])
+    const jobs = [...queuedFor(a.broadcastId), ...queuedFor(b.broadcastId)]
+    // Interleave all sends.
+    await Promise.all(jobs.map((d) => processSend(sendJob(d))))
+
+    expect(metaSend).toHaveBeenCalledTimes(7)
+    expect(await broadcast(a.broadcastId)).toMatchObject({ status: 'sent', sent_count: 4 })
+    expect(await broadcast(b.broadcastId)).toMatchObject({ status: 'sent', sent_count: 3 })
+    expect(await inbox(a.broadcastId)).toHaveLength(4)
+    expect(await inbox(b.broadcastId)).toHaveLength(3)
+  })
+})

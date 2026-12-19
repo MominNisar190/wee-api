@@ -71,10 +71,12 @@ SEND_WORKER_COUNT=3
 
 ## Database Setup
 
-Run all migrations in order in your Supabase SQL editor:
+### New database
+
+Run the numbered migrations **001 → 021 in order** in the Supabase SQL editor
+(paste each file, Run, then the next):
 
 ```
-supabase/migrations/000_run_in_supabase_sql_editor.sql  ← read this first
 supabase/migrations/001_initial_schema.sql
 supabase/migrations/002_pipelines_enhancements.sql
 supabase/migrations/003_broadcast_recipient_wamid.sql
@@ -90,8 +92,42 @@ supabase/migrations/012_flows_increment_counter.sql
 supabase/migrations/013_whatsapp_config_phone_number_id_unique.sql
 supabase/migrations/014_whatsapp_template_transfer.sql
 supabase/migrations/015_broadcasts_media_columns.sql
-supabase/migrations/fix_inbox_realtime_and_constraints.sql
+supabase/migrations/016_webhook_idempotency.sql
+supabase/migrations/017_drop_permissive_messages_insert_policy.sql
+supabase/migrations/018_messages_broadcast_recipient_link.sql
+supabase/migrations/019_broadcast_cancellation.sql
+supabase/migrations/020_schema_gaps.sql
+supabase/migrations/021_webhook_reliability.sql
 ```
+
+This sequence is tested: `src/test/migrations.db.test.ts` applies it to an
+empty Postgres on every `npm test`.
+
+Do **not** run `000_run_in_supabase_sql_editor.sql` or
+`fix_inbox_realtime_and_constraints.sql` on a new database. They are legacy
+one-shot scripts with older table definitions; running 000 before the numbered
+files makes 006, 007 and 010 fail, and both scripts re-create the permissive
+messages insert policy that 017 removes. Everything they provided is now in
+020.
+
+### Existing database
+
+Run only the numbered files you have not applied yet, in order. Two migrations
+can fail on existing data:
+
+- **013** fails if two `whatsapp_config` rows share a `phone_number_id`.
+- **016** fails if `messages` has duplicate WhatsApp ids. Check first:
+  ```sql
+  SELECT message_id, count(*) FROM messages
+  WHERE message_id IS NOT NULL GROUP BY 1 HAVING count(*) > 1;
+  ```
+
+Do not re-run 001 on a live database: it re-creates the messages insert policy
+that 017 drops (re-run 017 afterwards if you did).
+
+**021 is required by the webhook.** Without it, status updates cannot be
+recorded and Meta's deliveries are answered with HTTP 500 (Meta retries them
+for up to 7 days, so nothing is lost once 021 is applied).
 
 ## WhatsApp Setup
 
@@ -104,6 +140,10 @@ supabase/migrations/fix_inbox_realtime_and_constraints.sql
 ## Worker Setup (Required for Broadcasts)
 
 Broadcasts use a BullMQ background worker. It must run as a **separate process** alongside the web server.
+
+The worker also recovers webhook events: every 30 seconds it re-processes
+events that were stored and acknowledged to Meta but never finished (for
+example because the web server restarted mid-request).
 
 **Development:**
 ```bash

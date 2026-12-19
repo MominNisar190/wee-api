@@ -32,6 +32,7 @@ dotenvConfig({ path: resolve(__dirname, '../.env') }) // fallback
 
 const SEND_WORKER_COUNT = Number(process.env.SEND_WORKER_COUNT ?? '3')
 const HEALTH_LOG_INTERVAL_MS = 30_000
+const WEBHOOK_RECOVERY_INTERVAL_MS = 30_000
 
 async function main() {
   console.log('[worker] ═══════════════════════════════════════')
@@ -108,10 +109,41 @@ async function main() {
     }
   }, HEALTH_LOG_INTERVAL_MS)
 
+  // 3b. Webhook recovery: re-process stored webhook events that were
+  //     acknowledged to Meta but never finished (web process crashed or
+  //     restarted, or processing failed). Requires migration 021.
+  const { recoverWebhookEvents } = await import('../src/lib/whatsapp/webhook-processor')
+  let recovering = false
+  let lastPrune = 0
+  const recoveryTimer = setInterval(async () => {
+    if (recovering) return
+    recovering = true
+    try {
+      const { claimed, processed } = await recoverWebhookEvents()
+      if (claimed > 0) {
+        console.log(`[worker] webhook recovery: claimed=${claimed} processed=${processed}`)
+      }
+      if (Date.now() - lastPrune > 6 * 60 * 60 * 1000) {
+        lastPrune = Date.now()
+        const { createClient } = await import('@supabase/supabase-js')
+        const { error } = await createClient(
+          process.env.NEXT_PUBLIC_SUPABASE_URL!,
+          process.env.SUPABASE_SERVICE_ROLE_KEY!,
+        ).rpc('prune_webhook_tables')
+        if (error) console.error('[worker] webhook prune failed:', error.message)
+      }
+    } catch (err) {
+      console.error('[worker] webhook recovery error:', err instanceof Error ? err.message : err)
+    } finally {
+      recovering = false
+    }
+  }, WEBHOOK_RECOVERY_INTERVAL_MS)
+
   // 4. Graceful shutdown
   const shutdown = async (signal: string) => {
     console.log(`\n[worker] Received ${signal} — shutting down gracefully…`)
     clearInterval(healthTimer)
+    clearInterval(recoveryTimer)
 
     try {
       await Promise.all([

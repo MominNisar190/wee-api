@@ -162,7 +162,8 @@ async function bulkWriteInbox(
   )
 }
 
-async function processCampaign(job: Job<CampaignJobData>) {
+/** Exported for integration tests; production runs it via startCampaignWorker. */
+export async function processCampaign(job: Job<CampaignJobData>) {
   const { broadcastId, userId } = job.data
   const db = supabaseAdmin()
 
@@ -388,7 +389,9 @@ export function startCampaignWorker() {
       .from('broadcasts')
       .update({ status: 'failed' })
       .eq('id', job.data.broadcastId)
-      .in('status', ['queued', 'sending'])
+      // 'scheduled' included: a scheduled campaign whose delayed job fails
+      // for good would otherwise stay 'scheduled' forever.
+      .in('status', ['queued', 'scheduled', 'sending'])
       .then(({ error }) => {
         if (error) console.error('[campaign-worker] could not mark broadcast failed:', error.message)
       })

@@ -75,7 +75,8 @@ export function isRetryableError(msg: string): boolean {
   return true
 }
 
-async function processSend(job: Job<SendJobData>) {
+/** Exported for integration tests; production runs it via startSendWorkers. */
+export async function processSend(job: Job<SendJobData>) {
   const {
     broadcastId,
     recipientId,
@@ -101,6 +102,12 @@ async function processSend(job: Job<SendJobData>) {
     .maybeSingle()
   if (recipientErr) throw new Error(`Recipient lookup failed: ${recipientErr.message}`)
   if (!recipientRow || recipientRow.status !== 'pending') {
+    // A cancel that landed while the campaign worker was still fanning out
+    // can leave the inbox copy at 'sending' (the cancel route updated
+    // inbox rows before this one was written). Close it out here.
+    if (recipientRow?.status === 'cancelled') {
+      await syncInboxMessage(db, recipientId, null)
+    }
     return { success: false, phone, messageId: null, skipped: recipientRow?.status ?? 'missing' }
   }
 
