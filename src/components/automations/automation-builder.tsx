@@ -163,7 +163,8 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
   const router = useRouter()
   const isEditing = !!initial.id
   const [state, setState] = useState<BuilderInitial>(initial)
-  const [saving, setSaving] = useState(false)
+  // Which save button is in flight (null = idle).
+  const [saving, setSaving] = useState<"draft" | "activate" | null>(null)
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
   function patchTop<K extends keyof BuilderInitial>(key: K, value: BuilderInitial[K]) {
@@ -195,15 +196,17 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
     setState((s) => ({ ...s, steps: moveAt(s.steps, path, direction) }))
   }
 
-  async function save() {
-    setSaving(true)
+  // `activate` = true  → "Save & Activate" (is_active on)
+  // `activate` = false → "Save Draft"      (is_active off)
+  async function save(activate: boolean) {
+    setSaving(activate ? "activate" : "draft")
     try {
       const payload = {
         name: state.name || "Untitled automation",
         description: state.description || null,
         trigger_type: state.trigger_type,
         trigger_config: state.trigger_config,
-        is_active: state.is_active,
+        is_active: activate,
         steps: toApiSteps(state.steps),
       }
 
@@ -235,12 +238,13 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
         }
         return
       }
-      toast.success(isEditing ? "Automation saved" : "Automation created")
+      patchTop("is_active", activate)
+      toast.success(activate ? "Automation saved and activated" : "Saved as draft")
       if (!isEditing && body?.automation?.id) {
         router.replace(`/automations/${body.automation.id}/edit`)
       }
     } finally {
-      setSaving(false)
+      setSaving(null)
     }
   }
 
@@ -273,12 +277,21 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
           />
         </div>
         <Button
-          onClick={save}
-          disabled={saving}
+          variant="outline"
+          onClick={() => save(false)}
+          disabled={saving !== null}
+          className="border-slate-700 bg-transparent text-slate-200 hover:bg-slate-800 hover:text-white"
+        >
+          {saving === "draft" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+          Save Draft
+        </Button>
+        <Button
+          onClick={() => save(true)}
+          disabled={saving !== null}
           className="bg-primary text-primary-foreground hover:bg-primary/90"
         >
-          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-          {isEditing ? "Save" : "Save Draft"}
+          {saving === "activate" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+          Save &amp; Activate
         </Button>
       </header>
 
