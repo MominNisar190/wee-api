@@ -67,6 +67,10 @@ NEXT_PUBLIC_SITE_URL=https://your-domain.com
 AUTOMATION_CRON_SECRET=random-secret-string
 WORKER_SECRET=random-secret-string
 SEND_WORKER_COUNT=3
+
+# Optional: Meta App ID for uploading template header samples. When unset,
+# the app that issued the connected WhatsApp access token is used.
+META_APP_ID=1234567890
 ```
 
 ## Database Setup
@@ -98,7 +102,13 @@ supabase/migrations/018_messages_broadcast_recipient_link.sql
 supabase/migrations/019_broadcast_cancellation.sql
 supabase/migrations/020_schema_gaps.sql
 supabase/migrations/021_webhook_reliability.sql
+supabase/migrations/022_template_management.sql
 ```
+
+022 has a reverse script at `supabase/migrations/down/022_template_management.down.sql`.
+
+**022 is required by the Templates page** (Meta ids, components, approval
+status). Until it is applied, the Templates page and Sync with WhatsApp fail.
 
 This sequence is tested: `src/test/migrations.db.test.ts` applies it to an
 empty Postgres on every `npm test`.

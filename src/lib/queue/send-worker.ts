@@ -71,6 +71,9 @@ export function isRetryableError(msg: string): boolean {
   if (lower.includes('template name does not exist')) return false
   if (lower.includes('template not found')) return false
   if (lower.includes('invalid parameter')) return false
+  if (lower.includes('required parameter is missing')) return false // #131008
+  if (lower.includes('parameter mismatch')) return false // #132000
+  if (lower.includes('account not registered')) return false // #133010
   if (lower.includes('not a valid whatsapp')) return false
   return true
 }
@@ -87,6 +90,8 @@ export async function processSend(job: Job<SendJobData>) {
     userId,
     headerMediaUrl,
     headerMediaType,
+    headerText,
+    buttonParams,
   } = job.data
 
   const db = supabaseAdmin()
@@ -164,6 +169,8 @@ export async function processSend(job: Job<SendJobData>) {
           headerMediaUrl && headerMediaType
             ? { type: headerMediaType, url: headerMediaUrl }
             : undefined,
+        headerText,
+        buttonParams,
       })
       sentMessageId = result.messageId
       lastError = null

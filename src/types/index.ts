@@ -115,6 +115,13 @@ export interface Message {
    * cue (renders with a "↩ button reply" affordance).
    */
   interactive_reply_id?: string;
+  /**
+   * Buttons of the template this message was sent from. Not a database
+   * column — the inbox thread fills it for `content_type === 'template'`
+   * messages by matching `template_name`, so the bubble can show the
+   * template's buttons the way the recipient sees them.
+   */
+  template_buttons?: { type?: string; text?: string }[];
 }
 
 export type ReactionActor = 'customer' | 'agent';

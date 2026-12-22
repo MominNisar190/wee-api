@@ -9,8 +9,8 @@
  * instead of a runtime rejection from Meta.
  */
 
-const META_API_VERSION = 'v21.0'
-const META_API_BASE = `https://graph.facebook.com/${META_API_VERSION}`
+export const META_API_VERSION = 'v21.0'
+export const META_API_BASE = `https://graph.facebook.com/${META_API_VERSION}`
 
 export interface MetaSendResult {
   messageId: string
@@ -122,6 +122,10 @@ export interface SendTemplateMessageArgs {
   params?: string[]
   /** Public URL for header media (image/video/document templates). */
   headerMedia?: { type: 'image' | 'video' | 'document'; url: string }
+  /** Value for {{1}} in a TEXT header. */
+  headerText?: string
+  /** Dynamic URL suffixes and copy-code values, by button index. */
+  buttonParams?: { index: number; subType: 'url' | 'copy_code'; value: string }[]
   /** Meta's message_id of the message being replied to. */
   contextMessageId?: string
 }
@@ -141,6 +145,8 @@ export async function sendTemplateMessage(
     language = 'en_US',
     params,
     headerMedia,
+    headerText,
+    buttonParams,
     contextMessageId,
   } = args
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
@@ -152,7 +158,8 @@ export async function sendTemplateMessage(
 
   const components: Record<string, unknown>[] = []
 
-  // Header component — required for image/video/document templates
+  // Header component — required for image/video/document templates,
+  // and for a TEXT header containing {{1}}.
   if (headerMedia?.url) {
     components.push({
       type: 'header',
@@ -163,6 +170,8 @@ export async function sendTemplateMessage(
         },
       ],
     })
+  } else if (headerText) {
+    components.push({ type: 'header', parameters: [{ type: 'text', text: headerText }] })
   }
 
   // Body component — text variable parameters
@@ -170,6 +179,20 @@ export async function sendTemplateMessage(
     components.push({
       type: 'body',
       parameters: params.map((p) => ({ type: 'text', text: String(p) })),
+    })
+  }
+
+  // Button components — a dynamic URL suffix or a copy-code value. Meta
+  // fails the send with #131008 if a dynamic button has no parameter.
+  for (const b of buttonParams ?? []) {
+    components.push({
+      type: 'button',
+      sub_type: b.subType,
+      index: String(b.index),
+      parameters:
+        b.subType === 'copy_code'
+          ? [{ type: 'coupon_code', coupon_code: b.value }]
+          : [{ type: 'text', text: b.value }],
     })
   }
 

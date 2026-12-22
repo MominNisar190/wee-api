@@ -12,6 +12,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { Queue, Worker, type Job } from 'bullmq'
 import { isFinalAttemptInProcessor, isFinalAttemptInFailedEvent } from './attempts'
+import { campaignJobId, sendJobId } from './broadcast-queue'
 
 const url = process.env.REDIS_TEST_URL
 
@@ -94,8 +95,8 @@ describe.skipIf(!url)('BullMQ integration (real Redis)', () => {
 
   it('deterministic jobId prevents a duplicate send job while the first exists', async () => {
     const { queue } = setup('dedupe')
-    const a = await queue.add('send', { n: 1 }, { jobId: 'send:recipient-123' })
-    const b = await queue.add('send', { n: 2 }, { jobId: 'send:recipient-123' })
+    const a = await queue.add('send', { n: 1 }, { jobId: sendJobId('recipient-123') })
+    const b = await queue.add('send', { n: 2 }, { jobId: sendJobId('recipient-123') })
     expect(a.id).toBe(b.id)
     expect(await queue.getWaitingCount()).toBe(1)
   })
@@ -106,7 +107,7 @@ describe.skipIf(!url)('BullMQ integration (real Redis)', () => {
     const ran = new Promise<number>((resolve) => {
       startWorker(queueName, async () => { resolve(Date.now() - startedAt) })
     })
-    await queue.add('campaign', {}, { jobId: 'campaign:b1', delay: 1_500 })
+    await queue.add('campaign', {}, { jobId: campaignJobId('b1'), delay: 1_500 })
     expect(await queue.getDelayedCount()).toBe(1)
     const elapsed = await ran
     expect(elapsed).toBeGreaterThanOrEqual(1_400)
@@ -116,8 +117,8 @@ describe.skipIf(!url)('BullMQ integration (real Redis)', () => {
     const { queue, queueName } = setup('cancel')
     let ran = false
     startWorker(queueName, async () => { ran = true })
-    await queue.add('campaign', {}, { jobId: 'campaign:b2', delay: 1_000 })
-    expect(await queue.remove('campaign:b2')).toBe(1)
+    await queue.add('campaign', {}, { jobId: campaignJobId('b2'), delay: 1_000 })
+    expect(await queue.remove(campaignJobId('b2'))).toBe(1)
     await new Promise((r) => setTimeout(r, 2_000))
     expect(ran).toBe(false)
   }, 20_000)

@@ -4,6 +4,11 @@
  * server-side campaign worker (lib/queue/campaign-worker.ts).
  *
  * NO 'use client' directive — safe to import from Node.js worker processes.
+ *
+ * `variables` holds body variables under numeric keys ("1", "2", …) and
+ * header / button parameters under named keys ("header_1", "button_0", …;
+ * see template-params.ts). resolveVariables returns the body parameters
+ * only.
  */
 import type { Contact } from '@/types'
 
@@ -12,8 +17,28 @@ export type VariableMapping =
   | { type: 'field'; value: string }
   | { type: 'custom_field'; value: string }
 
+/** Resolve one mapping for one contact ('' when nothing is available). */
+export function resolveMapping(
+  v: VariableMapping | undefined,
+  contact: Contact,
+  customValues?: Map<string, string>,
+): string {
+  if (!v) return ''
+  if (v.type === 'static') return v.value ?? ''
+  if (v.type === 'field') {
+    const fieldMap: Record<string, string | undefined> = {
+      name: contact.name,
+      phone: contact.phone,
+      email: contact.email,
+      company: contact.company,
+    }
+    return fieldMap[v.value] ?? ''
+  }
+  return customValues?.get(v.value) ?? ''
+}
+
 /**
- * Resolve template variables for a single contact.
+ * Resolve body variables for a single contact.
  * Returns an ordered array matching {{1}}, {{2}}, ... placeholder positions.
  */
 export function resolveVariables(
@@ -21,28 +46,8 @@ export function resolveVariables(
   contact: Contact,
   customValues?: Map<string, string>,
 ): string[] {
-  const keys = Object.keys(variables).sort((a, b) => {
-    const an = Number(a)
-    const bn = Number(b)
-    if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn
-    return a.localeCompare(b)
-  })
-
-  return keys.map((key) => {
-    const v = variables[key]
-    if (v.type === 'static') return v.value
-
-    if (v.type === 'field') {
-      const fieldMap: Record<string, string | undefined> = {
-        name: contact.name,
-        phone: contact.phone,
-        email: contact.email,
-        company: contact.company,
-      }
-      return fieldMap[v.value] ?? ''
-    }
-
-    // custom_field
-    return customValues?.get(v.value) ?? ''
-  })
+  return Object.keys(variables)
+    .filter((key) => /^\d+$/.test(key))
+    .sort((a, b) => Number(a) - Number(b))
+    .map((key) => resolveMapping(variables[key], contact, customValues))
 }

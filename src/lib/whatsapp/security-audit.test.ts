@@ -254,6 +254,13 @@ describe('API route auth pattern audit', () => {
     'src/app/api/whatsapp-tools/templates/fetch/route.ts',
     'src/app/api/whatsapp-tools/transfer/route.ts',
     'src/app/api/whatsapp-tools/history/route.ts',
+    'src/app/api/whatsapp/config/register/route.ts',
+    'src/app/api/templates/route.ts',
+    'src/app/api/templates/[id]/route.ts',
+    'src/app/api/templates/[id]/submit/route.ts',
+    'src/app/api/templates/bulk-delete/route.ts',
+    'src/app/api/templates/export/route.ts',
+    'src/app/api/templates/media/route.ts',
   ]
 
   for (const routePath of userAuthRoutes) {
@@ -261,12 +268,41 @@ describe('API route auth pattern audit', () => {
       const src = await readRoute(routePath)
       const hasGetUser = src.includes('getUser()')
       const hasGetSession = src.includes('getSession()')
+      // requireUser() (src/lib/templates/http.ts) wraps supabase.auth.getUser()
+      // and returns 401; every handler must bail out on its NextResponse.
+      const hasRequireUser =
+        src.includes('await requireUser()') && src.includes('if (auth instanceof NextResponse) return auth')
       expect(
-        hasGetUser || hasGetSession,
+        hasGetUser || hasGetSession || hasRequireUser,
         `Missing auth check in ${routePath}`,
       ).toBe(true)
     })
   }
+
+  it('requireUser() checks the Supabase session', async () => {
+    const src = await readRoute('src/lib/templates/http.ts')
+    expect(src).toContain('supabase.auth.getUser()')
+    expect(src).toContain("{ status: 401 }")
+  })
+
+  it('every handler in the template routes calls requireUser()', async () => {
+    const files = [
+      'src/app/api/templates/route.ts',
+      'src/app/api/templates/[id]/route.ts',
+      'src/app/api/templates/[id]/submit/route.ts',
+      'src/app/api/templates/bulk-delete/route.ts',
+      'src/app/api/templates/export/route.ts',
+      'src/app/api/templates/media/route.ts',
+      'src/app/api/whatsapp/templates/sync/route.ts',
+    ]
+    for (const f of files) {
+      const src = await readRoute(f)
+      const handlers = (src.match(/export async function (GET|POST|PATCH|PUT|DELETE)\b/g) ?? []).length
+      const guards = (src.match(/await requireUser\(\)/g) ?? []).length
+      expect(handlers, `${f} has no handlers`).toBeGreaterThan(0)
+      expect(guards, `${f}: every handler must call requireUser()`).toBe(handlers)
+    }
+  })
 
   it('webhook GET uses verify_token check (not user auth)', async () => {
     const src = await readRoute('src/app/api/whatsapp/webhook/route.ts')

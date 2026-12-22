@@ -53,6 +53,7 @@ vi.mock('./redis', () => ({
   getBullMQConnection: () => ({}),
 }))
 vi.mock('./broadcast-queue', () => ({
+  sendJobId: (id: string) => `send-${id}`,
   getSendQueue: () => ({
     addBulk: async (jobs: Array<{ name: string; data: unknown; opts: { jobId: string } }>) => {
       // BullMQ ignores an add whose jobId already exists.
@@ -298,6 +299,42 @@ describe('restart and redelivery', () => {
     await drain(broadcastId)
     expect(metaSend).toHaveBeenCalledTimes(3)
     expect((await broadcast(broadcastId)).status).toBe('sent')
+  })
+})
+
+describe('template button parameters', () => {
+  it('passes the dynamic URL button value to the send job, or fails the recipient when it is missing', async () => {
+    await db.query(
+      `INSERT INTO message_templates (user_id, name, language, body_text, status, buttons)
+       VALUES ($1, 'url_btn_tpl', 'en_US', 'Hi {{1}} there friend', 'Approved',
+               '[{"type":"URL","text":"START","url":"https://rebrand.ly/{{1}}"}]'::jsonb)`,
+      [userId],
+    )
+    const a = await seedBroadcast(db, userId, phones(1))
+    await db.query(
+      `UPDATE broadcasts SET template_name = 'url_btn_tpl', template_variables = $2 WHERE id = $1`,
+      [a.broadcastId, JSON.stringify({ '1': { type: 'static', value: 'Asha' }, button_0: { type: 'static', value: 'abc123' } })],
+    )
+    await processCampaign(campaignJob(a.broadcastId))
+    const [job] = queuedFor(a.broadcastId)
+    expect(job.params).toEqual(['Asha'])
+    expect(job.buttonParams).toEqual([{ index: 0, subType: 'url', value: 'abc123' }])
+
+    okSend()
+    await processSend(sendJob(job))
+    expect(metaSend.mock.calls[0][0]).toMatchObject({ buttonParams: [{ index: 0, subType: 'url', value: 'abc123' }] })
+
+    const b = await seedBroadcast(db, userId, phones(1))
+    await db.query(
+      `UPDATE broadcasts SET template_name = 'url_btn_tpl', template_variables = $2 WHERE id = $1`,
+      [b.broadcastId, JSON.stringify({ '1': { type: 'static', value: 'Asha' } })],
+    )
+    await processCampaign(campaignJob(b.broadcastId))
+    expect(queuedFor(b.broadcastId)).toHaveLength(0)
+    expect((await recipients(b.broadcastId))[0]).toMatchObject({
+      status: 'failed',
+      error_message: 'Missing value for Button “START” URL {{1}}',
+    })
   })
 })
 

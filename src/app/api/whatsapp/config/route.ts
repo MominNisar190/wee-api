@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { verifyPhoneNumber } from '@/lib/whatsapp/meta-api'
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
+import { ensureCloudApiReady, getPhoneStatus, isValidPin } from '@/lib/whatsapp/onboarding'
 
 // Lazy-initialised service-role client. We need it to detect a
 // phone_number_id already claimed by a *different* user — under RLS,
@@ -90,13 +91,25 @@ export async function GET() {
       )
     }
 
-    // Validate credentials against Meta
+    // Validate credentials against Meta, including the Cloud API
+    // registration status (an unregistered number fails every send with
+    // #133010 even though the credentials are valid).
     try {
-      const phoneInfo = await verifyPhoneNumber({
+      const phoneInfo = await getPhoneStatus({
         phoneNumberId: config.phone_number_id,
         accessToken,
       })
-      return NextResponse.json({ connected: true, phone_info: phoneInfo })
+      const phoneStatus = (phoneInfo.status ?? 'UNKNOWN').toUpperCase()
+      if (phoneStatus !== 'CONNECTED') {
+        return NextResponse.json({
+          connected: false,
+          reason: 'phone_not_registered',
+          phone_status: phoneStatus,
+          phone_info: phoneInfo,
+          message: `Credentials are valid, but the phone number is ${phoneStatus} on the WhatsApp Cloud API, so messages cannot be sent. Click "Register number" to fix it.`,
+        })
+      }
+      return NextResponse.json({ connected: true, phone_status: phoneStatus, phone_info: phoneInfo })
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown Meta API error'
       console.error('[whatsapp/config GET] Meta API verification failed:', message)
@@ -138,7 +151,11 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json()
-    const { phone_number_id, waba_id, access_token, verify_token } = body
+    const { phone_number_id, waba_id, access_token, verify_token, two_step_pin } = body
+
+    if (two_step_pin && !isValidPin(two_step_pin)) {
+      return NextResponse.json({ error: 'The two-step verification PIN must be exactly 6 digits.' }, { status: 400 })
+    }
 
     if (!access_token || !phone_number_id) {
       return NextResponse.json(
@@ -269,7 +286,17 @@ export async function POST(request: Request) {
       // Redis may not be configured — non-fatal
     }
 
-    return NextResponse.json({ success: true, phone_info: phoneInfo })
+    // Register the number with the Cloud API (if needed) and subscribe the
+    // app to the WABA's webhooks. Never fails the save: the outcome is
+    // returned so the UI can ask for a PIN or show what is left to do.
+    const onboarding = await ensureCloudApiReady({
+      phoneNumberId: phone_number_id,
+      wabaId: waba_id || null,
+      accessToken: access_token,
+      pin: two_step_pin || null,
+    })
+
+    return NextResponse.json({ success: true, phone_info: phoneInfo, onboarding })
   } catch (error) {
     console.error('Error in WhatsApp config POST:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 } )

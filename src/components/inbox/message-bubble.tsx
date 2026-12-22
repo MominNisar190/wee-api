@@ -13,6 +13,9 @@ import {
   LayoutTemplate,
   ImageOff,
   CornerDownLeft,
+  Link as LinkIcon,
+  Phone,
+  Copy,
 } from "lucide-react";
 import { format } from "date-fns";
 import { ReplyQuote } from "./reply-quote";
@@ -92,15 +95,15 @@ function MediaImage({ url, alt }: { url: string; alt: string }) {
 
   if (error) {
     return (
-      <div className="flex h-40 w-60 items-center justify-center rounded-lg bg-slate-700">
-        <ImageOff className="h-8 w-8 text-slate-500" />
+      <div className="flex aspect-video w-full max-w-[200px] items-center justify-center rounded-lg bg-slate-700/60">
+        <ImageOff className="h-7 w-7 text-slate-500" />
       </div>
     );
   }
 
   if (loading) {
     return (
-      <div className="flex h-40 w-60 items-center justify-center rounded-lg bg-slate-700">
+      <div className="flex aspect-video w-full max-w-[200px] items-center justify-center rounded-lg bg-slate-700/60">
         <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
       </div>
     );
@@ -110,7 +113,8 @@ function MediaImage({ url, alt }: { url: string; alt: string }) {
     <img
       src={src ?? ""}
       alt={alt}
-      className="max-h-64 max-w-60 rounded-lg object-cover"
+      // Compact, WhatsApp-like thumbnail; scales to the image's own ratio.
+      className="block h-auto max-h-44 w-auto max-w-[160px] rounded-lg object-contain"
       onError={() => setError(true)}
     />
   );
@@ -192,15 +196,40 @@ function MessageContent({ message }: { message: Message }) {
 
     case "template":
       return (
-        <div>
+        <div className="w-[220px] max-w-full">
           <span className="mb-1 inline-flex items-center gap-1 rounded bg-primary/20 px-1.5 py-0.5 text-[10px] font-medium text-primary">
             <LayoutTemplate className="h-3 w-3" />
             Template
           </span>
+          {/* Header media sent with the template (image/video/document). */}
+          {message.media_url && (
+            <div className="mt-1 overflow-hidden rounded-lg">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={message.media_url}
+                alt="Template header"
+                className="block aspect-video w-full rounded-lg object-cover"
+              />
+            </div>
+          )}
           {message.content_text && (
             <p className="mt-1 whitespace-pre-wrap break-words text-sm">
               {message.content_text}
             </p>
+          )}
+          {/* Template buttons (filled by the thread from the template). */}
+          {Array.isArray(message.template_buttons) && message.template_buttons.length > 0 && (
+            <div className="mt-2 -mx-3 -mb-2 divide-y divide-white/10 border-t border-white/10">
+              {message.template_buttons.map((b, i) => (
+                <div key={i} className="flex items-center justify-center gap-1.5 px-3 py-2 text-[13px] font-medium text-sky-300">
+                  {b.type === "URL" && <LinkIcon className="h-3.5 w-3.5" />}
+                  {b.type === "PHONE_NUMBER" && <Phone className="h-3.5 w-3.5" />}
+                  {(b.type === "COPY_CODE" || b.type === "OTP") && <Copy className="h-3.5 w-3.5" />}
+                  {(!b.type || b.type === "QUICK_REPLY") && <CornerDownLeft className="h-3.5 w-3.5" />}
+                  <span className="truncate">{b.text || (b.type === "COPY_CODE" ? "Copy offer code" : "Button")}</span>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       );

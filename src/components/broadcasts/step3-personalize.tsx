@@ -12,7 +12,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { ArrowLeft, ArrowRight, Eye, FileVideo, Image, Loader2, Paperclip, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, FileVideo, Image, Loader2, Paperclip, Upload, X } from 'lucide-react';
+import { isMapped, templateExtraParams } from '@/lib/broadcasts/template-params';
+import { resolveMapping } from '@/lib/broadcasts/resolve-variables';
+import { draftFromRow } from '@/lib/templates/payload';
+import { WhatsAppPreview } from '@/components/templates/whatsapp-preview';
+import type { TemplateDraft, TemplateRow } from '@/lib/templates/types';
 
 type VariableType = 'static' | 'field' | 'custom_field';
 
@@ -176,12 +181,6 @@ export function Step3Personalize({
     document: 'Document',
   };
 
-  const mediaHeaderIcon = {
-    image: Image,
-    video: FileVideo,
-    document: Paperclip,
-  };
-
   /**
    * A placeholder is "unmapped" if the user hasn't picked either a
    * static value or a field/custom-field source. Blocks Next until
@@ -202,6 +201,76 @@ export function Step3Personalize({
 
   const mediaUrlMissing = hasMediaHeader && !headerMediaUrl.trim();
 
+  const extraParams = useMemo(() => templateExtraParams(template), [template]);
+  const unmappedExtras = extraParams.filter((p) => !isMapped(p, variables[p.key])).map((p) => p.label);
+
+  function mappingFields(key: string, mapping: VariableMapping) {
+    return (
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label className="mb-1.5 block text-xs font-medium text-slate-400">Mapping Type</label>
+          <Select
+            value={mapping.type}
+            onValueChange={(val) => updateVariable(key, { type: (val ?? 'static') as VariableType, value: '' })}
+          >
+            <SelectTrigger className="w-full border-slate-700 bg-slate-800 text-white">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="border-slate-700 bg-slate-800">
+              <SelectItem value="static">Static Value</SelectItem>
+              <SelectItem value="field">Contact Field</SelectItem>
+              <SelectItem value="custom_field">Custom Field</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div>
+          <label className="mb-1.5 block text-xs font-medium text-slate-400">
+            {mapping.type === 'static' ? 'Value' : 'Field'}
+          </label>
+          {mapping.type === 'static' ? (
+            <Input
+              value={mapping.value ?? ''}
+              onChange={(e) => updateVariable(key, { value: e.target.value })}
+              placeholder="Enter value..."
+              className="border-slate-700 bg-slate-800 text-white placeholder:text-slate-500"
+            />
+          ) : mapping.type === 'field' ? (
+            <Select value={mapping.value || ''} onValueChange={(val) => updateVariable(key, { value: val ?? '' })}>
+              <SelectTrigger className="w-full border-slate-700 bg-slate-800 text-white">
+                <SelectValue placeholder="Select field..." />
+              </SelectTrigger>
+              <SelectContent className="border-slate-700 bg-slate-800">
+                {contactFields.map((field) => (
+                  <SelectItem key={field.value} value={field.value}>
+                    {field.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <Select value={mapping.value || ''} onValueChange={(val) => updateVariable(key, { value: val ?? '' })}>
+              <SelectTrigger className="w-full border-slate-700 bg-slate-800 text-white">
+                <SelectValue
+                  placeholder={
+                    loadingFields ? 'Loading…' : customFields.length === 0 ? 'No custom fields' : 'Select custom field…'
+                  }
+                />
+              </SelectTrigger>
+              <SelectContent className="border-slate-700 bg-slate-800">
+                {customFields.map((f) => (
+                  <SelectItem key={f.id} value={f.id}>
+                    {f.field_name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   function updateVariable(key: string, patch: Partial<VariableMapping>) {
     const current = variables[key] ?? { type: 'static' as VariableType, value: '' };
     onUpdate({
@@ -210,47 +279,32 @@ export function Step3Personalize({
     });
   }
 
-  /**
-   * Substitute placeholders using the first real contact where
-   * possible. Placeholders keyed by "{{N}}" map to variable key "N".
-   */
-  const previewText = useMemo(() => {
+  // A realistic WhatsApp preview, filled with the first real contact's
+  // values (or sample data) — same component the template builder uses.
+  const previewDraft = useMemo<TemplateDraft>(() => {
     const contact = firstContact ?? SAMPLE_CONTACT;
-    const customValues = firstContact
-      ? firstContactCustomValues
-      : new Map<string, string>();
-
-    let text = template.body_text;
-    for (const placeholder of placeholders) {
-      const key = placeholder.replace(/^\{\{|\}\}$/g, '');
-      const mapping = variables[key];
-      let replacement = placeholder;
-
-      if (mapping) {
-        if (mapping.type === 'static' && mapping.value) {
-          replacement = mapping.value;
-        } else if (mapping.type === 'field' && mapping.value) {
-          const fieldMap: Record<string, string | undefined> = {
-            name: contact.name ?? undefined,
-            phone: contact.phone,
-            email: contact.email ?? undefined,
-            company: contact.company ?? undefined,
-          };
-          replacement = fieldMap[mapping.value] ?? placeholder;
-        } else if (mapping.type === 'custom_field' && mapping.value) {
-          replacement = customValues.get(mapping.value) || placeholder;
-        }
-      }
-      text = text.replaceAll(placeholder, replacement);
+    const customValues = firstContact ? firstContactCustomValues : new Map<string, string>();
+    const resolve = (key: string, fallback: string) => {
+      const m = variables[key];
+      const v = m ? resolveMapping(m, contact, customValues) : '';
+      return v || fallback;
+    };
+    // Build a draft from the stored template, then fill examples/handles
+    // with the mapped values so the preview matches what will be sent.
+    const draft = draftFromRow(template as unknown as TemplateRow);
+    draft.body.examples = draft.body.examples.map((_, i) => resolve(String(i + 1), `{{${i + 1}}}`));
+    if (draft.header.format === 'TEXT') {
+      draft.header.textExample = resolve('header_1', draft.header.textExample || '{{1}}');
+    } else if (draft.header.format !== 'NONE') {
+      draft.header.mediaPreviewUrl = (previewObjectUrl ?? headerMediaUrl) || undefined;
     }
-    return text;
-  }, [
-    template.body_text,
-    variables,
-    placeholders,
-    firstContact,
-    firstContactCustomValues,
-  ]);
+    draft.buttons = draft.buttons.map((b, i) => {
+      if (b.type === 'URL' && b.url.includes('{{1}}')) return { ...b, example: resolve(`button_${i}`, b.example ?? '') };
+      if (b.type === 'COPY_CODE') return { ...b, example: resolve(`button_${i}`, b.example) };
+      return b;
+    });
+    return draft;
+  }, [template, variables, firstContact, firstContactCustomValues, headerMediaUrl, previewObjectUrl]);
 
   const previewLabel = firstContact
     ? firstContact.name || firstContact.phone
@@ -383,7 +437,7 @@ export function Step3Personalize({
         </div>
       )}
 
-      {placeholders.length === 0 && !hasMediaHeader ? (
+      {placeholders.length === 0 && !hasMediaHeader && extraParams.length === 0 ? (
         <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-center">
           <p className="text-sm text-slate-400">
             This template has no variables to personalize.
@@ -406,137 +460,52 @@ export function Step3Personalize({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                      Mapping Type
-                    </label>
-                    <Select
-                      value={mapping.type}
-                      onValueChange={(val) =>
-                        updateVariable(key, {
-                          type: (val ?? 'static') as VariableType,
-                          value: '',
-                        })
-                      }
-                    >
-                      <SelectTrigger className="w-full border-slate-700 bg-slate-800 text-white">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent className="border-slate-700 bg-slate-800">
-                        <SelectItem value="static">Static Value</SelectItem>
-                        <SelectItem value="field">Contact Field</SelectItem>
-                        <SelectItem value="custom_field">
-                          Custom Field
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                      {mapping.type === 'static' ? 'Value' : 'Field'}
-                    </label>
-                    {mapping.type === 'static' ? (
-                      <Input
-                        value={mapping.value ?? ''}
-                        onChange={(e) =>
-                          updateVariable(key, { value: e.target.value })
-                        }
-                        placeholder="Enter value..."
-                        className="border-slate-700 bg-slate-800 text-white placeholder:text-slate-500"
-                      />
-                    ) : mapping.type === 'field' ? (
-                      <Select
-                        value={mapping.value || ''}
-                        onValueChange={(val) =>
-                          updateVariable(key, { value: val ?? '' })
-                        }
-                      >
-                        <SelectTrigger className="w-full border-slate-700 bg-slate-800 text-white">
-                          <SelectValue placeholder="Select field..." />
-                        </SelectTrigger>
-                        <SelectContent className="border-slate-700 bg-slate-800">
-                          {contactFields.map((field) => (
-                            <SelectItem key={field.value} value={field.value}>
-                              {field.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    ) : (
-                      <Select
-                        value={mapping.value || ''}
-                        onValueChange={(val) =>
-                          updateVariable(key, { value: val ?? '' })
-                        }
-                      >
-                        <SelectTrigger className="w-full border-slate-700 bg-slate-800 text-white">
-                          <SelectValue
-                            placeholder={
-                              loadingFields
-                                ? 'Loading…'
-                                : customFields.length === 0
-                                  ? 'No custom fields'
-                                  : 'Select custom field…'
-                            }
-                          />
-                        </SelectTrigger>
-                        <SelectContent className="border-slate-700 bg-slate-800">
-                          {customFields.map((f) => (
-                            <SelectItem key={f.id} value={f.id}>
-                              {f.field_name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </div>
-                </div>
+                {mappingFields(key, mapping)}
               </div>
             );
           })}
         </div>
       )}
 
-      {/* Live Preview — rendered as a WhatsApp-style bubble so the user
-          sees approximately what the recipient will see. */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-        <div className="mb-3 flex items-center gap-2">
-          <Eye className="h-4 w-4 text-primary" />
-          <p className="text-sm font-medium text-white">Live Preview</p>
-          <span className="text-xs text-slate-500">({previewLabel})</span>
-          {loadingPreview && (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-          )}
-        </div>
-        <div className="rounded-lg bg-[#0e1a12] p-3">
-          <div className="ml-auto max-w-[85%] rounded-lg bg-primary/30 shadow-sm overflow-hidden">
-            {/* Media header preview inside bubble */}
-            {hasMediaHeader && (
-              <div className="w-full bg-slate-800/60">
-                {template.header_type === 'image' && headerMediaUrl.trim() ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={previewObjectUrl ?? headerMediaUrl}
-                    alt="Header"
-                    className="max-h-32 w-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-16 items-center justify-center gap-2 text-slate-500">
-                    {template.header_type === 'image' && <Image className="h-5 w-5" />}
-                    {template.header_type === 'video' && <FileVideo className="h-5 w-5" />}
-                    {template.header_type === 'document' && <Paperclip className="h-5 w-5" />}
-                    <span className="text-xs">{mediaHeaderLabel[template.header_type!]}</span>
-                  </div>
-                )}
+      {/* ── Header-text and button parameters (#131008 if missing) ───── */}
+      {extraParams.length > 0 && (
+        <div className="space-y-4">
+          {extraParams.map((p) => {
+            const mapping = variables[p.key] ?? { type: 'static' as VariableType, value: '' };
+            return (
+              <div key={p.key} className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <div className="mb-1 flex items-center gap-2">
+                  <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                    {p.label}
+                  </span>
+                  {!(p.kind === 'copy_code' && p.defaultValue) && (
+                    <span className="ml-auto rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300">Required</span>
+                  )}
+                </div>
+                <p className="mb-3 text-xs text-slate-500">
+                  {p.kind === 'url' && (
+                    <>Link opened: <span className="font-mono text-slate-300">{p.urlPrefix}<span className="text-primary">{'{{1}}'}</span></span> — enter what replaces {'{{1}}'}.</>
+                  )}
+                  {p.kind === 'header_text' && <>Value for {'{{1}}'} in the header.</>}
+                  {p.kind === 'copy_code' && (
+                    <>Code copied by the customer{p.defaultValue ? <> (leave empty to use <span className="font-mono text-slate-300">{p.defaultValue}</span>)</> : null}.</>
+                  )}
+                </p>
+                {mappingFields(p.key, mapping)}
               </div>
-            )}
-            <p className="whitespace-pre-wrap px-3 py-2 text-sm text-primary">
-              {previewText}
-            </p>
-          </div>
+            );
+          })}
         </div>
+      )}
+
+      {/* Live Preview — the same realistic WhatsApp preview used in the
+          template builder, filled with the first contact's values. */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+        <div className="mb-3 flex items-center justify-center gap-2">
+          <p className="text-xs text-slate-500">Live preview ({previewLabel})</p>
+          {loadingPreview && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />}
+        </div>
+        <WhatsAppPreview draft={previewDraft} />
       </div>
 
       {unmappedKeys.length > 0 && (
@@ -546,6 +515,12 @@ export function Step3Personalize({
             {unmappedKeys.join(', ')}
           </span>
           . Otherwise those placeholders will ship to Meta as empty strings.
+        </div>
+      )}
+
+      {unmappedExtras.length > 0 && (
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+          Fill in {unmappedExtras.join(', ')} before continuing — Meta rejects the message (#131008) without it.
         </div>
       )}
 
@@ -568,7 +543,7 @@ export function Step3Personalize({
         </Button>
         <Button
           onClick={onNext}
-          disabled={unmappedKeys.length > 0 || mediaUrlMissing}
+          disabled={unmappedKeys.length > 0 || unmappedExtras.length > 0 || mediaUrlMissing}
           className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
         >
           Next

@@ -16,9 +16,10 @@ import { Worker, type Job } from 'bullmq'
 import { createClient } from '@supabase/supabase-js'
 import { getBullMQConnection } from './redis'
 import { isFinalAttemptInFailedEvent } from './attempts'
-import { getSendQueue, type CampaignJobData, type SendJobData } from './broadcast-queue'
+import { getSendQueue, sendJobId, type CampaignJobData, type SendJobData } from './broadcast-queue'
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils'
 import { resolveVariables } from '@/lib/broadcasts/resolve-variables'
+import { resolveExtraParams, templateExtraParams } from '@/lib/broadcasts/template-params'
 import type { Contact } from '@/types'
 
 function supabaseAdmin() {
@@ -39,6 +40,8 @@ async function bulkWriteInbox(
   userId: string,
   templateName: string,
   items: { contactId: string; recipientId: string; params: string[] }[],
+  // Header image/video/document the inbox bubble should show alongside the body.
+  headerMedia?: { url?: string; type?: string },
 ) {
   if (items.length === 0) return
 
@@ -118,6 +121,8 @@ async function bulkWriteInbox(
       content_type: 'template',
       content_text: bodyText,
       template_name: templateName,
+      // Show the same header image/video/document the recipient gets.
+      media_url: headerMedia?.url ?? null,
       // Use 'sending' — not 'sent'. The actual send has not happened yet;
       // the send worker will update this to 'sent'/'failed' via the webhook
       // status update path once Meta confirms delivery. Writing 'sent' here
@@ -264,6 +269,19 @@ export async function processCampaign(job: Job<CampaignJobData>) {
   const headerMediaType: 'image' | 'video' | 'document' | undefined =
     broadcast.header_media_type || undefined
 
+  // Header-text and button parameters the template needs (dynamic URL
+  // suffix, copy code). Without them Meta fails every send with #131008.
+  const { data: templateRows } = await db
+    .from('message_templates')
+    .select('language, components, header_type, header_content, buttons')
+    .eq('user_id', userId)
+    .eq('name', broadcast.template_name)
+  const templateRow =
+    (templateRows ?? []).find((t: { language?: string }) => t.language === (broadcast.template_language ?? 'en_US')) ??
+    (templateRows ?? [])[0] ??
+    null
+  const extraParams = templateRow ? templateExtraParams(templateRow) : []
+
   const sendQueue = getSendQueue()
   let enqueued = 0
   let skipped = 0
@@ -297,9 +315,20 @@ export async function processCampaign(job: Job<CampaignJobData>) {
       customValueIndex.get(contact.id),
     )
 
+    const extras = resolveExtraParams(extraParams, variables, contact, customValueIndex.get(contact.id))
+    if (extras.missing.length) {
+      // Fail here with a clear reason instead of letting Meta reject it.
+      await db
+        .from('broadcast_recipients')
+        .update({ status: 'failed', error_message: `Missing value for ${extras.missing.join(', ')}` })
+        .eq('id', recipient.id)
+      skipped++
+      continue
+    }
+
     jobBatch.push({
       name: `send:${recipient.id}`,
-      opts: { jobId: `send:${recipient.id}` }, // deduplication key
+      opts: { jobId: sendJobId(recipient.id) }, // deduplication key (no ':' allowed)
       data: {
         broadcastId,
         recipientId: recipient.id,
@@ -311,6 +340,8 @@ export async function processCampaign(job: Job<CampaignJobData>) {
         attempt: 0,
         headerMediaUrl,
         headerMediaType,
+        ...(extras.headerText ? { headerText: extras.headerText } : {}),
+        ...(extras.buttonParams.length ? { buttonParams: extras.buttonParams } : {}),
       },
     })
     enqueued++
@@ -337,7 +368,10 @@ export async function processCampaign(job: Job<CampaignJobData>) {
     .filter((item) => item.contactId)
 
   try {
-    await bulkWriteInbox(db, userId, broadcast.template_name, inboxItems)
+    await bulkWriteInbox(db, userId, broadcast.template_name, inboxItems, {
+      url: headerMediaUrl,
+      type: headerMediaType,
+    })
   } catch (err) {
     console.error('[campaign-worker] bulkWriteInbox failed:', err)
   }

@@ -40,6 +40,23 @@ export interface SendJobData {
   attempt:        number
   headerMediaUrl?:  string
   headerMediaType?: 'image' | 'video' | 'document'
+  /** {{1}} value for a TEXT header. */
+  headerText?:      string
+  /** Dynamic URL / copy-code button parameters. */
+  buttonParams?:    { index: number; subType: 'url' | 'copy_code'; value: string }[]
+}
+
+// ── Job ids ────────────────────────────────────────────────────────────────
+// BullMQ ≥ 5 rejects custom job ids containing ':' ("Custom Id cannot
+// contain :") because ':' is its Redis key separator. Use '-' instead.
+// The id stays deterministic, so re-adding the same job is still a no-op.
+
+export function campaignJobId(broadcastId: string): string {
+  return `campaign-${broadcastId}`
+}
+
+export function sendJobId(recipientId: string): string {
+  return `send-${recipientId}`
 }
 
 // ── Singleton queue instances ──────────────────────────────────────────────
@@ -92,7 +109,7 @@ export async function enqueueCampaign(
     `campaign:${broadcastId}`,
     { broadcastId, userId },
     {
-      jobId: `campaign:${broadcastId}`,
+      jobId: campaignJobId(broadcastId),
       priority: 1,
       ...(delayMs > 0 ? { delay: delayMs } : {}),
     },
@@ -117,10 +134,10 @@ export async function removeBroadcastJobs(
       // Locked by an active worker — the worker-side status check handles it.
     }
   }
-  await tryRemove(getCampaignQueue(), `campaign:${broadcastId}`)
+  await tryRemove(getCampaignQueue(), campaignJobId(broadcastId))
   const sendQueue = getSendQueue()
   for (const id of recipientIds) {
-    await tryRemove(sendQueue, `send:${id}`)
+    await tryRemove(sendQueue, sendJobId(id))
   }
   return removed
 }

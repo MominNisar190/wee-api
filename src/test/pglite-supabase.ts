@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS auth.users (
 );
 CREATE OR REPLACE FUNCTION auth.uid() RETURNS UUID LANGUAGE sql STABLE AS
   $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+CREATE OR REPLACE FUNCTION auth.role() RETURNS TEXT LANGUAGE sql STABLE AS
+  $$ SELECT NULLIF(current_setting('request.jwt.claim.role', true), '')::text $$;
 CREATE SCHEMA IF NOT EXISTS storage;
 CREATE TABLE IF NOT EXISTS storage.buckets (
   id TEXT PRIMARY KEY, name TEXT, public BOOLEAN,
@@ -73,6 +75,30 @@ export async function createMigratedDb(): Promise<PGlite> {
     }
   }
   return db
+}
+
+/**
+ * Run `fn` as a signed-in Supabase user: role `authenticated` with
+ * auth.uid() = userId, so RLS policies and auth.role()-based triggers
+ * apply exactly as they would through PostgREST.
+ */
+export async function asAuthenticatedUser<T>(
+  db: PGlite,
+  userId: string,
+  fn: (tx: { query: PGlite['query'] }) => Promise<T>,
+): Promise<T> {
+  await db.exec(`
+    GRANT USAGE ON SCHEMA public TO authenticated;
+    GRANT USAGE ON SCHEMA auth TO authenticated;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
+    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+  `)
+  return db.transaction(async (tx) => {
+    await tx.query(`SELECT set_config('request.jwt.claim.sub', $1, true),
+                           set_config('request.jwt.claim.role', 'authenticated', true)`, [userId])
+    await tx.query('SET LOCAL ROLE authenticated')
+    return fn({ query: tx.query.bind(tx) as PGlite['query'] })
+  })
 }
 
 // ── supabase-js compatible adapter ─────────────────────────────────────────

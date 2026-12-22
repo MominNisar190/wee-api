@@ -53,6 +53,10 @@ export function WhatsAppConfig() {
   const [accessToken, setAccessToken] = useState('');
   const [verifyToken, setVerifyToken] = useState('');
   const [tokenEdited, setTokenEdited] = useState(false);
+  const [pin, setPin] = useState('');
+  const [phoneStatus, setPhoneStatus] = useState<string | null>(null);
+  const [registering, setRegistering] = useState(false);
+  const [generatedPin, setGeneratedPin] = useState<string | null>(null);
 
   const webhookUrl =
     typeof window !== 'undefined'
@@ -95,6 +99,7 @@ export function WhatsAppConfig() {
           const res = await fetch('/api/whatsapp/config', { method: 'GET' });
           const payload = await res.json();
 
+          setPhoneStatus(payload.phone_status ?? null);
           if (payload.connected) {
             setConnectionStatus('connected');
             setResetReason(null);
@@ -147,10 +152,17 @@ export function WhatsAppConfig() {
       // the access_token server-side with ENCRYPTION_KEY. Skipping this
       // and writing direct to Supabase stores the token in plaintext,
       // which then fails decryption on every subsequent health check.
+      if (pin && !/^\d{6}$/.test(pin)) {
+        toast.error('The two-step verification PIN must be exactly 6 digits');
+        setSaving(false);
+        return;
+      }
+
       const payload: Record<string, unknown> = {
         phone_number_id: phoneNumberId.trim(),
         waba_id: wabaId.trim() || null,
         verify_token: verifyToken.trim() || null,
+        two_step_pin: pin || null,
       };
 
       if (tokenEdited && accessToken !== MASKED_TOKEN && accessToken.trim()) {
@@ -184,6 +196,7 @@ export function WhatsAppConfig() {
           ? `Connected to ${data.phone_info.verified_name}`
           : 'Configuration saved successfully'
       );
+      reportOnboarding(data.onboarding);
 
       if (user) await fetchConfig(user.id);
     } catch (err) {
@@ -194,12 +207,50 @@ export function WhatsAppConfig() {
     }
   }
 
+  type Onboarding = {
+    phone: { outcome: string; message: string; statusAfter: string | null; generatedPin?: string };
+    webhooks: { outcome: string; message: string };
+  };
+
+  function reportOnboarding(o: Onboarding | undefined) {
+    if (!o) return;
+    if (o.phone.outcome === 'registered') toast.success(o.phone.message);
+    else if (o.phone.outcome !== 'already_connected') toast.error(o.phone.message, { duration: 10000 });
+    if (o.phone.generatedPin) setGeneratedPin(o.phone.generatedPin);
+    if (o.phone.statusAfter) setPhoneStatus(o.phone.statusAfter);
+    if (o.webhooks.outcome === 'failed') toast.error(o.webhooks.message, { duration: 10000 });
+  }
+
+  async function handleRegister() {
+    if (pin && !/^\d{6}$/.test(pin)) {
+      toast.error('The two-step verification PIN must be exactly 6 digits');
+      return;
+    }
+    try {
+      setRegistering(true);
+      const res = await fetch('/api/whatsapp/config/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: pin || null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.onboarding) reportOnboarding(data.onboarding);
+      else if (!res.ok) toast.error(data.error || 'Registration failed');
+      if (user) await fetchConfig(user.id);
+    } catch {
+      toast.error('Registration failed. Check your network and try again.');
+    } finally {
+      setRegistering(false);
+    }
+  }
+
   async function handleTestConnection() {
     try {
       setTesting(true);
       const res = await fetch('/api/whatsapp/config', { method: 'GET' });
       const payload = await res.json();
 
+      setPhoneStatus(payload.phone_status ?? null);
       if (payload.connected) {
         setConnectionStatus('connected');
         setResetReason(null);
@@ -331,6 +382,48 @@ export function WhatsAppConfig() {
           </AlertDescription>
         </Alert>
 
+        {/* One-time notice for a PIN we generated */}
+        {generatedPin && (
+          <Alert className="bg-primary/10 border-primary/40">
+            <AlertTitle className="text-white">Save your two-step verification PIN</AlertTitle>
+            <AlertDescription className="text-slate-300 text-sm">
+              Your number was registered and this PIN was set on it:{' '}
+              <code className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-base text-white">{generatedPin}</code>
+              . Note it down — Meta asks for it if the number is registered again. It is not stored and will not be shown again.
+              <Button size="sm" variant="outline" onClick={() => setGeneratedPin(null)} className="mt-2 block border-slate-700 text-slate-300">
+                I have saved it
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* Phone number not registered on the Cloud API */}
+        {config && phoneStatus && phoneStatus !== 'CONNECTED' && (
+          <Alert className="bg-amber-950/40 border-amber-600/40">
+            <AlertTriangle className="size-5 text-amber-400" />
+            <AlertTitle className="text-amber-200">Phone number is {phoneStatus} on WhatsApp</AlertTitle>
+            <AlertDescription className="text-amber-100/80 text-sm">
+              Meta rejects every message (#133010) until the number is registered with the Cloud API. Enter the
+              number&apos;s 6-digit two-step PIN if it has one, or leave it empty to set a new PIN, then register.
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Input
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="6-digit PIN (optional)"
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  aria-label="Two-step verification PIN"
+                  className="w-48 bg-slate-800 border-slate-700 text-white placeholder:text-slate-500"
+                />
+                <Button onClick={handleRegister} disabled={registering} size="sm" className="bg-amber-600 hover:bg-amber-700 text-white">
+                  {registering ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
+                  Register number
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
+
         {/* API Credentials */}
         <Card className="bg-slate-900 border-slate-700 ring-0 ring-transparent">
           <CardHeader>
@@ -404,6 +497,25 @@ export function WhatsAppConfig() {
               />
               <p className="text-xs text-slate-500">
                 A custom string you create. Must match the token you set in Meta webhook settings.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <Label className="text-slate-300">
+                Two-step verification PIN <span className="text-slate-500">(optional)</span>
+              </Label>
+              <Input
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="6 digits"
+                value={pin}
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                className="bg-slate-800 border-slate-700 text-white placeholder:text-slate-500"
+              />
+              <p className="text-xs text-slate-500">
+                On save, the number is registered with the WhatsApp Cloud API automatically if it isn&apos;t already.
+                Enter the number&apos;s existing PIN if it has one; leave empty and a new PIN is set and shown to you once.
+                The PIN is not stored.
               </p>
             </div>
           </CardContent>

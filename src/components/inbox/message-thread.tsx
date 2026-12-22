@@ -173,6 +173,35 @@ export function MessageThread({
     }, 700);
   }, [isRefreshing, onRefresh]);
   const [replyTo, setReplyTo] = useState<ReplyDraft | null>(null);
+  // template name → its buttons, so template bubbles can show the buttons
+  // the recipient sees (buttons aren't stored per message).
+  const [templateButtons, setTemplateButtons] = useState<Map<string, { type?: string; text?: string }[]>>(new Map());
+
+  // Load the user's templates once to map template_name → buttons.
+  useEffect(() => {
+    let cancelled = false;
+    const supabase = createClient();
+    supabase
+      .from("message_templates")
+      .select("name, buttons, components")
+      .then(({ data }) => {
+        if (cancelled || !data) return;
+        const map = new Map<string, { type?: string; text?: string }[]>();
+        for (const t of data as { name: string; buttons?: unknown; components?: unknown }[]) {
+          let btns: { type?: string; text?: string }[] = [];
+          if (Array.isArray(t.components)) {
+            const b = (t.components as { type?: string; buttons?: { type?: string; text?: string }[] }[]).find((c) => c.type === "BUTTONS");
+            if (b?.buttons) btns = b.buttons;
+          }
+          if (btns.length === 0 && Array.isArray(t.buttons)) btns = t.buttons as { type?: string; text?: string }[];
+          if (btns.length) map.set(t.name, btns);
+        }
+        setTemplateButtons(map);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Profiles are bounded by RLS to rows the current user is allowed to
   // see — today that's just the current user, but the dropdown keeps the
@@ -904,7 +933,11 @@ export function MessageThread({
                         }}
                       >
                         <MessageBubble
-                          message={msg}
+                          message={
+                            msg.content_type === "template" && msg.template_name && templateButtons.has(msg.template_name)
+                              ? { ...msg, template_buttons: templateButtons.get(msg.template_name) }
+                              : msg
+                          }
                           reply={reply}
                           reactions={msgReactions}
                           currentUserId={user?.id}
