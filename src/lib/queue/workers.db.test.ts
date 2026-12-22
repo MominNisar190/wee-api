@@ -297,17 +297,18 @@ describe('delivery guard', () => {
     )
   }
 
-  it('skips numbers Meta recently reported as undeliverable or capped, and sends the rest', async () => {
-    const [notOnWa, capped, oldCap, fine] = phones(4)
+  it('never sends again to numbers Meta reported as undeliverable or capped, and sends the rest', async () => {
+    const [notOnWa, capped, oldCap, otherError, fine] = phones(5)
     await pastFailure(notOnWa, '131026: Message undeliverable', 5)
     await pastFailure(capped, '131049: This message was not delivered to maintain healthy ecosystem engagement.', 1)
-    await pastFailure(oldCap, '131049: This message was not delivered to maintain healthy ecosystem engagement.', 5)
+    await pastFailure(oldCap, '131049: This message was not delivered to maintain healthy ecosystem engagement.', 200)
+    await pastFailure(otherError, 'network timeout', 1)
 
     // New contact rows for the same phones: matched by phone, not contact id.
-    const { broadcastId } = await seedBroadcast(db, userId, [notOnWa, capped, oldCap, fine])
+    const { broadcastId } = await seedBroadcast(db, userId, [notOnWa, capped, oldCap, otherError, fine])
     okSend()
     const result = await processCampaign(campaignJob(broadcastId))
-    expect(result).toMatchObject({ enqueued: 2, guarded: 2 })
+    expect(result).toMatchObject({ enqueued: 2, guarded: 3 })
 
     await drain(broadcastId)
     expect(metaSend).toHaveBeenCalledTimes(2)
@@ -322,7 +323,8 @@ describe('delivery guard', () => {
     expect(byPhone.get(notOnWa)).toMatchObject({ status: 'cancelled' })
     expect(byPhone.get(notOnWa)?.error_message).toMatch(/^Skipped: number not on WhatsApp/)
     expect(byPhone.get(capped)).toMatchObject({ status: 'cancelled' })
-    expect(byPhone.get(oldCap)?.status).toBe('sent')
+    expect(byPhone.get(oldCap)).toMatchObject({ status: 'cancelled' })
+    expect(byPhone.get(otherError)?.status).toBe('sent')
     expect(byPhone.get(fine)?.status).toBe('sent')
     // Skipped recipients are not counted as failures.
     expect(await broadcast(broadcastId)).toMatchObject({ status: 'sent', sent_count: 2, failed_count: 0 })
