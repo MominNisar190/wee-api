@@ -12,7 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { ArrowLeft, ArrowRight, FileVideo, Image, Loader2, Paperclip, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, FileVideo, Image as ImageIcon, Loader2, Paperclip, Upload, X } from 'lucide-react';
 import { isMapped, templateExtraParams } from '@/lib/broadcasts/template-params';
 import { resolveMapping } from '@/lib/broadcasts/resolve-variables';
 import { draftFromRow } from '@/lib/templates/payload';
@@ -324,7 +324,7 @@ export function Step3Personalize({
       {hasMediaHeader && (
         <div className="rounded-xl border border-slate-700 bg-slate-900/50 p-4">
           <div className="mb-3 flex items-center gap-2">
-            {template.header_type === 'image' && <Image className="h-4 w-4 text-primary" />}
+            {template.header_type === 'image' && <ImageIcon className="h-4 w-4 text-primary" />}
             {template.header_type === 'video' && <FileVideo className="h-4 w-4 text-primary" />}
             {template.header_type === 'document' && <Paperclip className="h-4 w-4 text-primary" />}
             <p className="text-sm font-medium text-white">
@@ -415,7 +415,7 @@ export function Step3Personalize({
                 </>
               ) : (
                 <>
-                  {template.header_type === 'image' && <Image className="h-8 w-8" />}
+                  {template.header_type === 'image' && <ImageIcon className="h-8 w-8" />}
                   {template.header_type === 'video' && <FileVideo className="h-8 w-8" />}
                   {template.header_type === 'document' && <Paperclip className="h-8 w-8" />}
                   <span className="text-sm font-medium">

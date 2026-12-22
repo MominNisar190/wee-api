@@ -140,7 +140,12 @@ export default function ContactsPage() {
     });
   }, [supabase, page, search, tagsMap]);
 
+  // Data loads: the fetchers flip a loading flag before awaiting Supabase,
+  // which is the intended sync with an external system (same pattern as
+  // pipelines/page.tsx).
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { fetchTags(); }, [fetchTags]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { fetchContacts(); }, [fetchContacts]);
 
   // Selection helpers
