@@ -141,6 +141,17 @@ async function inbox(broadcastId: string) {
   )
 }
 
+/** Conversations belonging to this broadcast's contacts. */
+async function conversationsFor(broadcastId: string) {
+  return all<{ id: string }>(
+    db,
+    `SELECT c.id FROM conversations c
+       JOIN broadcast_recipients r ON r.contact_id = c.contact_id
+      WHERE r.broadcast_id = $1`,
+    [broadcastId],
+  )
+}
+
 let phoneSeq = 0
 function phones(n: number) {
   return Array.from({ length: n }, () => `1555${String(++phoneSeq).padStart(7, '0')}`)
@@ -244,7 +255,9 @@ describe('failures and retries', () => {
 
     const [rec] = await recipients(broadcastId)
     expect(rec).toMatchObject({ status: 'failed', error_message: 'network timeout' })
-    expect((await inbox(broadcastId))[0].status).toBe('failed')
+    // Not sent → its inbox copy and the conversation created for it are gone.
+    expect(await inbox(broadcastId)).toHaveLength(0)
+    expect(await conversationsFor(broadcastId)).toHaveLength(0)
     expect(await broadcast(broadcastId)).toMatchObject({ status: 'failed', failed_count: 1 })
   })
 
@@ -394,7 +407,7 @@ describe('template button parameters', () => {
 })
 
 describe('cancellation', () => {
-  it('cancel during fan-out: nothing is sent, recipients cancelled, inbox rows failed', async () => {
+  it('cancel during fan-out: nothing is sent, recipients cancelled, inbox rows removed', async () => {
     const { broadcastId } = await seedBroadcast(db, userId, phones(3))
     let cancelled = false
     hook = async ({ table, op }) => {
@@ -419,7 +432,8 @@ describe('cancellation', () => {
 
     expect(metaSend).not.toHaveBeenCalled()
     expect((await recipients(broadcastId)).every((r) => r.status === 'cancelled')).toBe(true)
-    expect((await inbox(broadcastId)).every((m) => m.status === 'failed')).toBe(true)
+    expect(await inbox(broadcastId)).toHaveLength(0)
+    expect(await conversationsFor(broadcastId)).toHaveLength(0)
     expect((await broadcast(broadcastId)).status).toBe('cancelled')
   })
 
@@ -441,6 +455,90 @@ describe('cancellation', () => {
     const statuses = (await recipients(broadcastId)).map((r) => r.status).sort()
     expect(statuses).toEqual(['cancelled', 'cancelled', 'sent'])
     expect(await broadcast(broadcastId)).toMatchObject({ status: 'cancelled', sent_count: 1 })
+    // Only the message that was actually sent stays in the inbox.
+    expect((await inbox(broadcastId)).map((m) => m.status)).toEqual(['sent'])
+  })
+})
+
+describe('inbox only shows broadcast messages that were sent', () => {
+  function failedStatus(wamid: string, code: number, title: string) {
+    return {
+      entry: [{ id: 'W', changes: [{ field: 'messages', value: {
+        messaging_product: 'whatsapp',
+        metadata: { display_phone_number: '1', phone_number_id: 'PNID-workers' },
+        statuses: [{ id: wamid, status: 'failed', timestamp: '1700000000', recipient_id: 'x', errors: [{ code, title }] }],
+      } }] }],
+    }
+  }
+
+  it('a later Meta failure (131049) removes the inbox copy and the conversation made for it', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(2))
+    okSend()
+    await processCampaign(campaignJob(broadcastId))
+    await drain(broadcastId)
+    const [failing, ok] = await recipients(broadcastId)
+
+    await processWebhook(failedStatus(failing.whatsapp_message_id!, 131049, 'Healthy ecosystem engagement'))
+
+    const left = await inbox(broadcastId)
+    expect(left.map((m) => m.message_id)).toEqual([ok.whatsapp_message_id])
+    expect(await conversationsFor(broadcastId)).toHaveLength(1)
+    expect((await recipients(broadcastId)).find((r) => r.id === failing.id)?.status).toBe('failed')
+  })
+
+  it('keeps an existing conversation and restores its preview to the previous message', async () => {
+    const [phone] = phones(1)
+    const { broadcastId } = await seedBroadcast(db, userId, [phone])
+    const contact = await one<{ id: string }>(db, 'SELECT id FROM contacts WHERE phone = $1', [phone])
+    const conv = await one<{ id: string }>(
+      db,
+      `INSERT INTO conversations (user_id, contact_id, status, last_message_text, last_message_at)
+       VALUES ($1, $2, 'open', 'hello from customer', NOW() - interval '1 hour') RETURNING id`,
+      [userId, contact.id],
+    )
+    await db.query(
+      `INSERT INTO messages (conversation_id, sender_type, content_type, content_text, status, created_at)
+       VALUES ($1, 'customer', 'text', 'hello from customer', 'delivered', NOW() - interval '1 hour')`,
+      [conv.id],
+    )
+
+    okSend()
+    await processCampaign(campaignJob(broadcastId))
+    await drain(broadcastId)
+    const [rec] = await recipients(broadcastId)
+    await processWebhook(failedStatus(rec.whatsapp_message_id!, 131026, 'Message undeliverable'))
+
+    expect(await inbox(broadcastId)).toHaveLength(0)
+    const after = await one<{ last_message_text: string }>(
+      db,
+      'SELECT last_message_text FROM conversations WHERE id = $1',
+      [conv.id],
+    )
+    expect(after.last_message_text).toBe('hello from customer')
+  })
+
+  it('a failed message typed by an agent (not a broadcast) stays in the inbox', async () => {
+    const [phone] = phones(1)
+    const contact = await one<{ id: string }>(
+      db,
+      `INSERT INTO contacts (user_id, phone, name) VALUES ($1, $2, $2) RETURNING id`,
+      [userId, phone],
+    )
+    const conv = await one<{ id: string }>(
+      db,
+      `INSERT INTO conversations (user_id, contact_id, status) VALUES ($1, $2, 'open') RETURNING id`,
+      [userId, contact.id],
+    )
+    await db.query(
+      `INSERT INTO messages (conversation_id, sender_type, content_type, content_text, status, message_id)
+       VALUES ($1, 'agent', 'text', 'typed reply', 'sent', 'wamid.AGENT1')`,
+      [conv.id],
+    )
+
+    await processWebhook(failedStatus('wamid.AGENT1', 131026, 'Message undeliverable'))
+
+    const msg = await one<{ status: string }>(db, `SELECT status FROM messages WHERE message_id = 'wamid.AGENT1'`)
+    expect(msg.status).toBe('failed')
   })
 })
 

@@ -19,6 +19,7 @@ import { getMediaUrl } from '@/lib/whatsapp/meta-api'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
+import { removeBroadcastInboxCopies } from '@/lib/broadcasts/inbox-cleanup'
 
 // Lazy-initialized to avoid build-time crash when env vars are missing
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -290,6 +291,12 @@ export async function handleStatusUpdate(status: WhatsAppStatus) {
   })
   if (error) {
     throw new Error(`record_whatsapp_status failed for ${status.id}: ${error.message}`)
+  }
+
+  // A broadcast message Meta could not deliver (131026, 131049, …) is
+  // removed from the inbox so it only lists messages that reached people.
+  if (status.status === 'failed') {
+    await removeBroadcastInboxCopies(supabaseAdmin(), { wamid: status.id })
   }
 }
 

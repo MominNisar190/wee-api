@@ -203,12 +203,14 @@ describe('send-worker finalizes broadcasts on failure paths', () => {
     expect(finalizeAt).toBeLessThan(failReturnAt)
   })
 
-  it('syncs the inbox message row on terminal results', async () => {
+  it('syncs the inbox row on success and removes it when the send failed', async () => {
+    // Behaviour is covered end to end in workers.db.test.ts; this guards the wiring.
     const { readFileSync } = await import('node:fs')
     const { resolve } = await import('node:path')
     const src = readFileSync(resolve(process.cwd(), 'src/lib/queue/send-worker.ts'), 'utf8')
     expect(src).toMatch(/\.eq\('broadcast_recipient_id', recipientId\)/)
-    expect(src).toMatch(/syncInboxMessage\(db, recipientId, success \? sentMessageId : null\)/)
+    expect(src).toMatch(/syncInboxMessage\(db, recipientId, sentMessageId\)/)
+    expect(src).toMatch(/removeBroadcastInboxCopies\(db, \{ recipientIds: \[recipientId\] \}\)/)
   })
 })
 

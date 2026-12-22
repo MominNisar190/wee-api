@@ -5,7 +5,7 @@
  *
  *   1. Broadcast status → 'cancelled' (only from a cancellable status).
  *   2. Every recipient still 'pending' → 'cancelled'.
- *   3. Their inbox copies (still 'sending') → 'failed'.
+ *   3. Their inbox copies are removed (they were never sent).
  *   4. Queued BullMQ jobs are removed (best-effort).
  *
  * Messages already accepted by Meta cannot be recalled; those recipients
@@ -20,8 +20,7 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { isCancellable } from '@/lib/broadcasts/schedule'
 import { removeBroadcastJobs } from '@/lib/queue/broadcast-queue'
-
-const CHUNK = 500
+import { removeBroadcastInboxCopies } from '@/lib/broadcasts/inbox-cleanup'
 
 export async function POST(
   _request: Request,
@@ -92,18 +91,9 @@ export async function POST(
     }
     const recipientIds = (cancelledRows ?? []).map((r: { id: string }) => r.id)
 
-    // 3. Inbox copies of cancelled sends → failed (so they don't show 'sending').
-    for (let i = 0; i < recipientIds.length; i += CHUNK) {
-      const { error: inboxErr } = await supabase
-        .from('messages')
-        .update({ status: 'failed' })
-        .in('broadcast_recipient_id', recipientIds.slice(i, i + CHUNK))
-        .eq('status', 'sending')
-      if (inboxErr) {
-        console.error('[broadcasts/cancel] inbox update failed:', inboxErr.message)
-        break
-      }
-    }
+    // 3. Cancelled sends never went out: remove their inbox copies (and any
+    //    conversation that only existed for them).
+    await removeBroadcastInboxCopies(supabase, { recipientIds })
 
     // 4. Remove queued jobs. If Redis is unreachable the cancel still holds:
     //    workers skip any recipient that is no longer 'pending'.

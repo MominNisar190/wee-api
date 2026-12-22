@@ -34,6 +34,7 @@ import {
   getNextSendDelay,
 } from './adaptive-rate'
 import { isFinalAttemptInProcessor } from './attempts'
+import { removeBroadcastInboxCopies } from '@/lib/broadcasts/inbox-cleanup'
 
 function supabaseAdmin() {
   return createClient(
@@ -111,7 +112,7 @@ export async function processSend(job: Job<SendJobData>) {
     // can leave the inbox copy at 'sending' (the cancel route updated
     // inbox rows before this one was written). Close it out here.
     if (recipientRow?.status === 'cancelled') {
-      await syncInboxMessage(db, recipientId, null)
+      await removeBroadcastInboxCopies(db, { recipientIds: [recipientId] })
     }
     return { success: false, phone, messageId: null, skipped: recipientRow?.status ?? 'missing' }
   }
@@ -234,8 +235,22 @@ export async function processSend(job: Job<SendJobData>) {
   // Mirror the terminal result onto the inbox copy of this message so the
   // shared inbox doesn't show it as `sending` forever. Writing message_id
   // lets later webhook status events (delivered/read) find the row.
-  if (reachedTerminal) {
-    await syncInboxMessage(db, recipientId, success ? sentMessageId : null)
+  if (sentMessageId) {
+    await syncInboxMessage(db, recipientId, sentMessageId)
+    // A Meta `failed` event that arrived before the wamid was written is
+    // replayed onto the recipient by a DB trigger. If that happened, the
+    // message never reached the contact: drop its inbox copy.
+    const { data: rec } = await db
+      .from('broadcast_recipients')
+      .select('status')
+      .eq('id', recipientId)
+      .maybeSingle()
+    if (rec?.status === 'failed') {
+      await removeBroadcastInboxCopies(db, { recipientIds: [recipientId] })
+    }
+  } else if (reachedTerminal) {
+    // Not sent: keep the inbox to messages that actually went out.
+    await removeBroadcastInboxCopies(db, { recipientIds: [recipientId] })
   }
 
   // ── Adaptive rate: record result EXACTLY ONCE ─────────────────────────────
@@ -277,13 +292,10 @@ export async function processSend(job: Job<SendJobData>) {
  * Best-effort: inbox bookkeeping must never fail the send job.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function syncInboxMessage(db: any, recipientId: string, wamid: string | null) {
-  const update = wamid
-    ? { status: 'sent', message_id: wamid }
-    : { status: 'failed' }
+async function syncInboxMessage(db: any, recipientId: string, wamid: string) {
   const { error } = await db
     .from('messages')
-    .update(update)
+    .update({ status: 'sent', message_id: wamid })
     .eq('broadcast_recipient_id', recipientId)
     .eq('status', 'sending')
   if (error) {
