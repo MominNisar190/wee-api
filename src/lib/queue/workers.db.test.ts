@@ -272,6 +272,61 @@ describe('failures and retries', () => {
   })
 })
 
+describe('delivery guard', () => {
+  /** A past broadcast in which `phone` failed with `error`, `daysAgo` days ago. */
+  async function pastFailure(phone: string, error: string, daysAgo: number) {
+    const { broadcastId } = await seedBroadcast(db, userId, [phone], 'sent')
+    await db.query(
+      `UPDATE broadcast_recipients
+          SET status = 'failed', error_message = $2, created_at = NOW() - make_interval(days => $3::int)
+        WHERE broadcast_id = $1`,
+      [broadcastId, error, daysAgo],
+    )
+  }
+
+  it('skips numbers Meta recently reported as undeliverable or capped, and sends the rest', async () => {
+    const [notOnWa, capped, oldCap, fine] = phones(4)
+    await pastFailure(notOnWa, '131026: Message undeliverable', 5)
+    await pastFailure(capped, '131049: This message was not delivered to maintain healthy ecosystem engagement.', 1)
+    await pastFailure(oldCap, '131049: This message was not delivered to maintain healthy ecosystem engagement.', 5)
+
+    // New contact rows for the same phones: matched by phone, not contact id.
+    const { broadcastId } = await seedBroadcast(db, userId, [notOnWa, capped, oldCap, fine])
+    okSend()
+    const result = await processCampaign(campaignJob(broadcastId))
+    expect(result).toMatchObject({ enqueued: 2, guarded: 2 })
+
+    await drain(broadcastId)
+    expect(metaSend).toHaveBeenCalledTimes(2)
+
+    const byPhone = new Map(
+      (await all<{ contact_phone: string; status: string; error_message: string | null }>(
+        db,
+        'SELECT contact_phone, status, error_message FROM broadcast_recipients WHERE broadcast_id = $1',
+        [broadcastId],
+      )).map((r) => [r.contact_phone, r]),
+    )
+    expect(byPhone.get(notOnWa)).toMatchObject({ status: 'cancelled' })
+    expect(byPhone.get(notOnWa)?.error_message).toMatch(/^Skipped: number not on WhatsApp/)
+    expect(byPhone.get(capped)).toMatchObject({ status: 'cancelled' })
+    expect(byPhone.get(oldCap)?.status).toBe('sent')
+    expect(byPhone.get(fine)?.status).toBe('sent')
+    // Skipped recipients are not counted as failures.
+    expect(await broadcast(broadcastId)).toMatchObject({ status: 'sent', sent_count: 2, failed_count: 0 })
+  })
+
+  it('a broadcast where every recipient is skipped is finalized instead of stuck in sending', async () => {
+    const [p] = phones(1)
+    await pastFailure(p, '131026: Message undeliverable', 2)
+    const { broadcastId } = await seedBroadcast(db, userId, [p])
+
+    const result = await processCampaign(campaignJob(broadcastId))
+    expect(result).toMatchObject({ enqueued: 0, guarded: 1 })
+    expect(metaSend).not.toHaveBeenCalled()
+    expect((await broadcast(broadcastId)).status).toBe('sent')
+  })
+})
+
 describe('restart and redelivery', () => {
   it('a send job redelivered after the worker restarted does not send twice', async () => {
     const { broadcastId } = await seedBroadcast(db, userId, phones(1))

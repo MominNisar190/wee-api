@@ -20,6 +20,7 @@ import { getSendQueue, sendJobId, type CampaignJobData, type SendJobData } from 
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils'
 import { resolveVariables } from '@/lib/broadcasts/resolve-variables'
 import { resolveExtraParams, templateExtraParams } from '@/lib/broadcasts/template-params'
+import { loadSkipReasons } from '@/lib/broadcasts/delivery-guard'
 import type { Contact } from '@/types'
 
 function supabaseAdmin() {
@@ -212,7 +213,8 @@ export async function processCampaign(job: Job<CampaignJobData>) {
       .from('broadcast_recipients')
       .select('id', { count: 'exact', head: true })
       .eq('broadcast_id', broadcastId)
-      .in('status', ['sent', 'delivered', 'read', 'replied', 'failed'])
+      // 'cancelled' includes recipients skipped by the delivery guard.
+      .in('status', ['sent', 'delivered', 'read', 'replied', 'failed', 'cancelled'])
 
     const totalRecipients: number = broadcast.total_recipients ?? 0
 
@@ -282,9 +284,20 @@ export async function processCampaign(job: Job<CampaignJobData>) {
     null
   const extraParams = templateRow ? templateExtraParams(templateRow) : []
 
+  // Contacts Meta recently reported as undeliverable (131026) or capped
+  // (131049) are not sent again — see delivery-guard.ts.
+  const skipReasons = await loadSkipReasons(
+    db,
+    (recipients as Array<{ contact?: Contact | null }>)
+      .map((r) => r.contact)
+      .filter((c): c is Contact => Boolean(c?.id && c?.phone))
+      .map((c) => ({ id: c.id, phone: c.phone })),
+  )
+
   const sendQueue = getSendQueue()
   let enqueued = 0
   let skipped = 0
+  let guarded = 0
 
   const jobBatch: { name: string; data: SendJobData; opts: { jobId: string } }[] = []
 
@@ -306,6 +319,18 @@ export async function processCampaign(job: Job<CampaignJobData>) {
         .update({ status: 'failed', error_message: 'Invalid phone number format' })
         .eq('id', recipient.id)
       skipped++
+      continue
+    }
+
+    const guardReason = skipReasons.get(contact.id)
+    if (guardReason) {
+      // 'cancelled', not 'failed': nothing was sent, so it must not count
+      // as a delivery failure on this broadcast.
+      await db
+        .from('broadcast_recipients')
+        .update({ status: 'cancelled', error_message: guardReason })
+        .eq('id', recipient.id)
+      guarded++
       continue
     }
 
@@ -390,7 +415,25 @@ export async function processCampaign(job: Job<CampaignJobData>) {
     .eq('id', broadcastId)
     .in('status', ['queued', 'scheduled'])
 
-  return { enqueued, skipped }
+  // Nothing was enqueued (every recipient skipped or invalid), so no send
+  // worker will ever finalize this broadcast. Finalize it here.
+  if (enqueued === 0) {
+    await db.rpc('recompute_broadcast_counts', { bid: broadcastId })
+    const { data: stats } = await db
+      .from('broadcasts')
+      .select('total_recipients, failed_count')
+      .eq('id', broadcastId)
+      .single()
+    if (stats) {
+      await db
+        .from('broadcasts')
+        .update({ status: stats.failed_count === stats.total_recipients ? 'failed' : 'sent' })
+        .eq('id', broadcastId)
+        .eq('status', 'sending')
+    }
+  }
+
+  return { enqueued, skipped, guarded }
 }
 
 export function startCampaignWorker() {
