@@ -308,6 +308,43 @@ describe('inbound messages', () => {
     expect(vi.mocked(dispatchInboundToFlows)).toHaveBeenCalledTimes(1)
   })
 
+  it('a template quick-reply tap (type "button") is stored as its button text', async () => {
+    const payload: WebhookPayload = {
+      entry: [
+        {
+          id: 'WABA',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                messaging_product: 'whatsapp',
+                metadata: { display_phone_number: '1555', phone_number_id: PNID },
+                contacts: [{ profile: { name: 'Cust' }, wa_id: '15557770003' }],
+                messages: [
+                  {
+                    id: 'wamid.BTN1',
+                    from: '15557770003',
+                    timestamp: '1700000000',
+                    type: 'button',
+                    button: { text: 'Yes', payload: 'Yes' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    }
+    await processWebhook(payload)
+
+    const msg = await one<{ content_type: string; content_text: string }>(
+      db,
+      `SELECT content_type, content_text FROM messages WHERE message_id = 'wamid.BTN1'`,
+    )
+    expect(msg.content_text).toBe('Yes')
+    expect(msg.content_type).toBe('text')
+  })
+
   it('a DB failure while processing an inbound message throws (so the event is retried)', async () => {
     hook = ({ table }) => {
       if (table === 'contacts') throw new Error('connection reset')

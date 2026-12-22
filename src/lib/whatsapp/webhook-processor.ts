@@ -62,6 +62,11 @@ interface WhatsAppMessage {
     button_reply?: { id: string; title: string }
     list_reply?: { id: string; title: string; description?: string }
   }
+  /**
+   * Set when the customer taps a quick-reply button on a TEMPLATE
+   * message. Meta sends `type: 'button'` (not 'interactive') for these.
+   */
+  button?: { text?: string; payload?: string }
   /** Present when the customer swipe-replies to one of our messages. */
   context?: { id: string }
 }
@@ -784,6 +789,16 @@ async function parseMessageContent(
       }
       return { ...empty, contentText: '[Interactive reply]' }
     }
+
+    case 'button':
+      // Quick-reply tap on a template message. Stored as plain text (the
+      // button label) so the inbox shows "Yes" and keyword automations
+      // can match it. No interactiveReplyId: template payloads are not
+      // Flow button ids.
+      return {
+        ...empty,
+        contentText: message.button?.text || message.button?.payload || null,
+      }
 
     default:
       return {
