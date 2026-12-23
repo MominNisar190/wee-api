@@ -30,7 +30,7 @@ const h = vi.hoisted(() => ({
   client: null as unknown as FakeSupabase,
   userClient: null as unknown as FakeSupabase,
   redis: new Map<string, string>(),
-  queue: new Map<string, { name: string; data: unknown; opts: { jobId: string } }>(),
+  queue: new Map<string, { name: string; data: unknown; opts: { jobId: string; delay?: number } }>(),
 }))
 
 vi.mock('@supabase/supabase-js', () => ({
@@ -55,12 +55,13 @@ vi.mock('./redis', () => ({
 vi.mock('./broadcast-queue', () => ({
   sendJobId: (id: string) => `send-${id}`,
   getSendQueue: () => ({
-    addBulk: async (jobs: Array<{ name: string; data: unknown; opts: { jobId: string } }>) => {
+    addBulk: async (jobs: Array<{ name: string; data: unknown; opts: { jobId: string; delay?: number } }>) => {
       // BullMQ ignores an add whose jobId already exists.
       for (const j of jobs) if (!h.queue.has(j.opts.jobId)) h.queue.set(j.opts.jobId, j)
     },
   }),
   removeBroadcastJobs: vi.fn(async () => 0),
+  enqueueCampaign: vi.fn(async () => undefined),
 }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   sendTemplateMessage: vi.fn(),
@@ -75,6 +76,9 @@ import { processCampaign } from './campaign-worker'
 import { processSend } from './send-worker'
 import { processWebhook } from '@/lib/whatsapp/webhook-processor'
 import { POST as cancelRoute } from '@/app/api/broadcasts/[id]/cancel/route'
+import { POST as launchRoute } from '@/app/api/broadcasts/[id]/launch/route'
+import { POST as startRoute } from '@/app/api/broadcasts/start/route'
+import { enqueueCampaign } from './broadcast-queue'
 
 const metaSend = vi.mocked(sendTemplateMessage)
 
@@ -176,6 +180,7 @@ beforeEach(() => {
   hook = undefined
   h.redis.clear()
   metaSend.mockReset()
+  vi.mocked(enqueueCampaign).mockClear()
 })
 
 describe('send success and inbox sync', () => {
@@ -282,6 +287,112 @@ describe('failures and retries', () => {
     expect(result).toMatchObject({ enqueued: 0, skipped: 1 })
     expect((await recipients(broadcastId))[0]).toMatchObject({ status: 'failed', error_message: 'Invalid phone number format' })
     expect(metaSend).not.toHaveBeenCalled()
+  })
+})
+
+describe('save, then start', () => {
+  function launch(id: string) {
+    return launchRoute(new Request('http://x', { method: 'POST' }), { params: Promise.resolve({ id }) })
+  }
+
+  it('saving creates a draft with recipients and the chosen speed, and sends nothing', async () => {
+    const [p1, p2] = phones(2)
+    const ids: Array<{ id: string; phone: string }> = []
+    for (const phone of [p1, p2]) {
+      ids.push(await one<{ id: string; phone: string }>(
+        db,
+        'INSERT INTO contacts (user_id, phone, name) VALUES ($1, $2, $2) RETURNING id, phone',
+        [userId, phone],
+      ))
+    }
+    const res = await startRoute(new Request('http://x', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'saved', template_name: 'hello_world', template_language: 'en_US',
+        template_variables: {}, audience_filter: { type: 'all' },
+        contacts: ids, send_rate_per_sec: 60,
+      }),
+    }))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    const bc = await one<{ status: string; send_rate_per_sec: number; total_recipients: number }>(
+      db,
+      'SELECT status, send_rate_per_sec, total_recipients FROM broadcasts WHERE id = $1',
+      [body.broadcastId],
+    )
+    expect(bc).toEqual({ status: 'draft', send_rate_per_sec: 60, total_recipients: 2 })
+    expect((await recipients(body.broadcastId)).map((r) => r.status)).toEqual(['pending', 'pending'])
+    expect(vi.mocked(enqueueCampaign)).not.toHaveBeenCalled()
+  })
+
+  it('rejects a speed that is not offered', async () => {
+    const res = await startRoute(new Request('http://x', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'x', template_name: 'hello_world', contacts: [{ id: 'c', phone: '1' }], send_rate_per_sec: 500,
+      }),
+    }))
+    expect(res.status).toBe(400)
+  })
+
+  it('Start queues a saved broadcast once; a second Start is refused', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(2), 'draft')
+
+    const first = await launch(broadcastId)
+    expect(first.status).toBe(200)
+    expect((await broadcast(broadcastId)).status).toBe('queued')
+    expect(vi.mocked(enqueueCampaign)).toHaveBeenCalledWith(broadcastId, userId, 0)
+
+    const second = await launch(broadcastId)
+    expect(second.status).toBe(409)
+    expect(vi.mocked(enqueueCampaign)).toHaveBeenCalledTimes(1)
+
+    okSend()
+    await processCampaign(campaignJob(broadcastId))
+    await drain(broadcastId)
+    expect(await broadcast(broadcastId)).toMatchObject({ status: 'sent', sent_count: 2 })
+  })
+
+  it('Start schedules a saved broadcast whose time is still ahead', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(1), 'draft')
+    await db.query(`UPDATE broadcasts SET scheduled_at = NOW() + interval '2 hours' WHERE id = $1`, [broadcastId])
+
+    const res = await launch(broadcastId)
+    expect(res.status).toBe(200)
+    expect((await broadcast(broadcastId)).status).toBe('scheduled')
+    const delay = vi.mocked(enqueueCampaign).mock.calls[0][2] as number
+    expect(delay).toBeGreaterThan(7_000_000)
+  })
+
+  it('if the queue is down, the broadcast stays a draft so it can be started again', async () => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(1), 'draft')
+    vi.mocked(enqueueCampaign).mockRejectedValueOnce(new Error('ECONNREFUSED'))
+    const res = await launch(broadcastId)
+    expect(res.status).toBe(503)
+    expect((await broadcast(broadcastId)).status).toBe('draft')
+  })
+})
+
+describe('sending speed', () => {
+  it.each([40, 60, 80])('releases exactly %i sends per second', async (rate) => {
+    const { broadcastId } = await seedBroadcast(db, userId, phones(rate * 2))
+    await db.query('UPDATE broadcasts SET send_rate_per_sec = $2 WHERE id = $1', [broadcastId, rate])
+
+    await processCampaign(campaignJob(broadcastId))
+
+    const delays = [...h.queue.values()]
+      .filter((j) => (j.data as SendJobData).broadcastId === broadcastId)
+      .map((j) => j.opts.delay ?? -1)
+      .sort((a, b) => a - b)
+    expect(delays).toHaveLength(rate * 2)
+    expect(delays[0]).toBeGreaterThanOrEqual(0)
+    // Job `rate` starts one second after job 0, job 2*rate-1 just under two.
+    expect(delays[rate] - delays[0]).toBeGreaterThanOrEqual(995)
+    expect(delays[rate] - delays[0]).toBeLessThanOrEqual(1005)
+    const firstSecond = delays.filter((d) => d < delays[0] + 1000)
+    expect(firstSecond).toHaveLength(rate)
   })
 })
 

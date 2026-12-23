@@ -21,6 +21,7 @@ import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils'
 import { resolveVariables } from '@/lib/broadcasts/resolve-variables'
 import { resolveExtraParams, templateExtraParams } from '@/lib/broadcasts/template-params'
 import { loadSkipReasons } from '@/lib/broadcasts/delivery-guard'
+import { normalizeSendRate, sendOffsetMs } from '@/lib/broadcasts/send-rate'
 import type { Contact } from '@/types'
 
 function supabaseAdmin() {
@@ -299,7 +300,7 @@ export async function processCampaign(job: Job<CampaignJobData>) {
   let skipped = 0
   let guarded = 0
 
-  const jobBatch: { name: string; data: SendJobData; opts: { jobId: string } }[] = []
+  const jobBatch: { name: string; data: SendJobData; opts: { jobId: string; delay?: number } }[] = []
 
   for (const recipient of recipients) {
     const contact = recipient.contact as Contact | null
@@ -401,10 +402,28 @@ export async function processCampaign(job: Job<CampaignJobData>) {
     console.error('[campaign-worker] bulkWriteInbox failed:', err)
   }
 
-  // 6. Bulk enqueue in chunks of 500 (jobId = send:<recipientId> dedupes retries)
+  // 6. Bulk enqueue in chunks of 500 (jobId = send-<recipientId> dedupes retries).
+  //    Pacing: job i becomes runnable at startAt + i * 1000 / rate ms, so the
+  //    queue releases exactly `rate` sends per second (the speed the owner
+  //    picked). The delay is computed per chunk against the real clock, so
+  //    time spent adding earlier chunks doesn't shift the schedule.
+  const rate = normalizeSendRate(broadcast.send_rate_per_sec)
+  const startAt = Date.now() + 1000
   const CHUNK = 500
   for (let i = 0; i < jobBatch.length; i += CHUNK) {
-    await sendQueue.addBulk(jobBatch.slice(i, i + CHUNK))
+    const now = Date.now()
+    await sendQueue.addBulk(
+      jobBatch.slice(i, i + CHUNK).map((job, k) => ({
+        ...job,
+        opts: { ...job.opts, delay: Math.max(0, startAt + sendOffsetMs(i + k, rate) - now) },
+      })),
+    )
+  }
+  if (jobBatch.length > 0) {
+    console.log(
+      `[campaign-worker] ${broadcastId}: ${jobBatch.length} sends scheduled at ${rate}/sec ` +
+        `(~${Math.ceil(jobBatch.length / rate)}s)`,
+    )
   }
 
   // 7. Update broadcast status. Guarded so a cancel that landed during

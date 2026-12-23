@@ -1,10 +1,10 @@
 /**
  * POST /api/broadcasts/start
  *
- * Accepts a broadcast payload, creates the broadcast + recipient rows,
- * enqueues a campaign job, and returns immediately with the broadcast ID.
- * The browser gets "Campaign Started Successfully" in < 500ms regardless
- * of audience size.
+ * Saves a broadcast: creates the broadcast row (status 'draft') and its
+ * recipient rows, then returns the broadcast ID. Nothing is sent here —
+ * the owner reviews the saved broadcast and starts it with
+ * POST /api/broadcasts/[id]/launch.
  *
  * Body:
  *   {
@@ -14,13 +14,15 @@
  *     template_variables: Record<string, VariableMapping>
  *     audience_filter: AudienceConfig
  *     contacts: Array<{ id: string; phone: string; name?: string; ... }>
+ *     send_rate_per_sec: 40 | 60 | 80
+ *     scheduled_at?: ISO string — applied when the broadcast is launched
  *   }
  */
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { enqueueCampaign } from '@/lib/queue/broadcast-queue'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { parseScheduledAt } from '@/lib/broadcasts/schedule'
+import { isSendRate, SEND_RATES } from '@/lib/broadcasts/send-rate'
 
 const INSERT_BATCH = 200
 
@@ -51,11 +53,18 @@ export async function POST(request: Request) {
       audience_filter,
       contacts,
       scheduled_at,
+      send_rate_per_sec,
     } = body
 
     const schedule = parseScheduledAt(scheduled_at)
     if (!schedule.ok) {
       return NextResponse.json({ error: schedule.error }, { status: 400 })
+    }
+    if (!isSendRate(send_rate_per_sec)) {
+      return NextResponse.json(
+        { error: `send_rate_per_sec must be one of ${SEND_RATES.join(', ')}` },
+        { status: 400 },
+      )
     }
 
     if (!name?.trim()) {
@@ -80,8 +89,10 @@ export async function POST(request: Request) {
         header_media_url: header_media_url ?? null,
         header_media_type: header_media_type ?? null,
         audience_filter: audience_filter ?? {},
-        status: schedule.scheduled ? 'scheduled' : 'queued',
+        // Saved, not sent: the owner starts it from the broadcast page.
+        status: 'draft',
         scheduled_at: schedule.scheduled ? schedule.at.toISOString() : null,
+        send_rate_per_sec,
         total_recipients: contacts.length,
         sent_count: 0,
         delivered_count: 0,
@@ -124,23 +135,13 @@ export async function POST(request: Request) {
       }
     }
 
-    // 3. Enqueue campaign job (deduplicated by jobId). Scheduled broadcasts
-    //    become a BullMQ delayed job that fires at scheduled_at.
-    try {
-      await enqueueCampaign(broadcast.id, user.id, schedule.scheduled ? schedule.delayMs : 0)
-    } catch (err) {
-      // Without a queued job nothing would ever send this broadcast. Mark it
-      // failed so the UI doesn't show a campaign that is silently stuck.
-      await supabase.from('broadcasts').update({ status: 'failed' }).eq('id', broadcast.id)
-      throw err
-    }
-
     return NextResponse.json({
       success: true,
       broadcastId: broadcast.id,
-      status: schedule.scheduled ? 'scheduled' : 'queued',
+      status: 'draft',
       scheduledAt: schedule.scheduled ? schedule.at.toISOString() : null,
-      message: schedule.scheduled ? 'Campaign scheduled' : 'Campaign started successfully',
+      sendRatePerSec: send_rate_per_sec,
+      message: 'Broadcast saved. Start it from the broadcast page.',
       totalRecipients: contacts.length,
     })
   } catch (err) {

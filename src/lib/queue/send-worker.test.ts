@@ -2,7 +2,7 @@
  * Regression tests for send-worker retry logic.
  *
  * Covers every confirmed bug from the 7fd8981 review:
- *   Bug 2 — Double recordSendResult on failure
+ *   Pacing — the worker itself never sleeps (speed comes from job delays)
  *   Bug 3 — All-variants-not-allowed treated as retryable
  *   Bug 4 — Recipient DB status written before all BullMQ retries exhausted
  *   Bug 5 — Inbox messages pre-marked 'sent' before actual API send
@@ -214,43 +214,20 @@ describe('send-worker finalizes broadcasts on failure paths', () => {
   })
 })
 
-// ─── Bug 2: recordSendResult called exactly once per execution ────────────────
+// ─── Speed: the send worker must not slow sends down itself ───────────────────
 
-describe('recordSendResult called exactly once per execution (Bug 2)', () => {
-  /**
-   * The old code had two call sites: one in the failure branch and one
-   * in the post-send block. The new code has a single call site after the
-   * DB write, covering all paths.
-   *
-   * We verify this structurally by counting calls in a simplified model
-   * of the new control flow.
-   */
-  function countRecordSendResultCalls(success: boolean): number {
-    let calls = 0
-    const recordSendResult = () => { calls++; return { state: { paused: false }, delayMs: 0 } }
-
-    // DB write happens here (not counted)
-
-    // ── Single call covering all paths ────────────────────────────────────
-    recordSendResult()
-
-    if (!success) {
-      // return or throw — execution ends here, no second call possible
-      return calls
-    }
-
-    // success path: apply delay, finalize broadcast — no second call
-    return calls
-  }
-
-  it('success: recordSendResult called exactly once', () => {
-    expect(countRecordSendResultCalls(true)).toBe(1)
-  })
-  it('failure (non-retryable): recordSendResult called exactly once', () => {
-    expect(countRecordSendResultCalls(false)).toBe(1)
-  })
-  it('failure (retryable): recordSendResult called exactly once before throw', () => {
-    expect(countRecordSendResultCalls(false)).toBe(1)
+describe('send worker pacing', () => {
+  it('sends without its own sleeps or cooldowns (speed is set by job delays)', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const src = readFileSync(resolve(process.cwd(), 'src/lib/queue/send-worker.ts'), 'utf8')
+    const processSendBody = src.slice(
+      src.indexOf('export async function processSend'),
+      src.indexOf('async function syncInboxMessage'),
+    )
+    expect(processSendBody).not.toBe('')
+    expect(processSendBody).not.toMatch(/sleep\(/)
+    expect(src).not.toContain('adaptive-rate')
   })
 })
 

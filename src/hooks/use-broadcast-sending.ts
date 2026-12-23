@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { Contact, MessageTemplate } from '@/types';
 import { resolveVariables, type VariableMapping } from '@/lib/broadcasts/resolve-variables';
+import type { SendRate } from '@/lib/broadcasts/send-rate';
 
 export type { VariableMapping };
 export { resolveVariables };
@@ -31,12 +32,15 @@ interface BroadcastPayload {
   variables: Record<string, VariableMapping>;
   /** Public URL for header media — required when template.header_type is image/video/document. */
   headerMediaUrl?: string;
-  /** ISO 8601 time to send at. Omit to send now. */
+  /** ISO 8601 time to send at once started. Omit to send as soon as started. */
   scheduledAt?: string;
+  /** Messages per second: 40, 60 or 80. */
+  sendRate: SendRate;
 }
 
 interface UseBroadcastSendingReturn {
-  createAndSendBroadcast: (payload: BroadcastPayload) => Promise<string>;
+  /** Saves the broadcast with its recipients (status 'draft'). Nothing is sent. */
+  saveBroadcast: (payload: BroadcastPayload) => Promise<string>;
   isProcessing: boolean;
   progress: number;
 }
@@ -70,17 +74,6 @@ async function fetchCustomValueIndex(
 export function useBroadcastSending(): UseBroadcastSendingReturn {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  // Cleanup poll on unmount
-  useEffect(() => {
-    return () => {
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-        pollRef.current = null;
-      }
-    };
-  }, []);
 
   // ── Audience resolution (unchanged from original) ──────────────────────
 
@@ -185,7 +178,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
 
   // ── Main entry point ────────────────────────────────────────────────────
 
-  const createAndSendBroadcast = useCallback(async (payload: BroadcastPayload): Promise<string> => {
+  const saveBroadcast = useCallback(async (payload: BroadcastPayload): Promise<string> => {
     setIsProcessing(true);
     setProgress(2);
 
@@ -201,11 +194,11 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
       const contacts = await resolveAudience(payload.audience);
       if (contacts.length === 0) throw new Error('No contacts found for this audience.');
 
-      setProgress(20);
+      setProgress(30);
 
-      // Step 2: POST to queue API — returns immediately with broadcastId
-      // The server creates the broadcast row, inserts recipients, and
-      // enqueues the campaign job. Browser is free after this call.
+      // Step 2: Save — the server creates the broadcast row (draft) and its
+      // recipients. Sending starts only when the owner presses Start on the
+      // broadcast page.
       const res = await fetch('/api/broadcasts/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -227,59 +220,22 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
           },
           contacts: contacts.map((c) => ({ id: c.id, phone: c.phone, name: c.name ?? null })),
           scheduled_at: payload.scheduledAt ?? null,
+          send_rate_per_sec: payload.sendRate,
         }),
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to start campaign');
+      if (!res.ok) throw new Error(data.error || 'Failed to save broadcast');
 
-      const broadcastId: string = data.broadcastId;
-
-      // A scheduled broadcast won't make progress until its send time, so
-      // there is nothing to poll for.
-      if (data.status === 'scheduled') {
-        setProgress(100);
-        setIsProcessing(false);
-        return broadcastId;
-      }
-
-      setProgress(30);
-
-      // Step 3: Poll progress from server — updates UI while workers run
-      if (pollRef.current) clearInterval(pollRef.current);
-
-      pollRef.current = setInterval(async () => {
-        try {
-          const statusRes = await fetch(`/api/broadcasts/status/${broadcastId}`);
-          if (!statusRes.ok) return;
-          const status = await statusRes.json();
-
-          setProgress(Math.max(30, status.progress_pct));
-
-          // Stop polling when done
-          if (status.status === 'sent' || status.status === 'failed' || status.status === 'cancelled') {
-            if (pollRef.current) {
-              clearInterval(pollRef.current);
-              pollRef.current = null;
-            }
-            setProgress(100);
-            setIsProcessing(false);
-          }
-        } catch {
-          // ignore poll errors
-        }
-      }, 2000);
-
-      return broadcastId;
+      setProgress(100);
+      setIsProcessing(false);
+      return data.broadcastId as string;
     } catch (err) {
       setIsProcessing(false);
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-        pollRef.current = null;
-      }
       throw err;
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return { createAndSendBroadcast, isProcessing, progress };
+  return { saveBroadcast, isProcessing, progress };
 }

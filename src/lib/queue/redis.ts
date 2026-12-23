@@ -9,7 +9,7 @@
  *     BullMQ Queue / Worker constructors. BullMQ manages its own pool.
  *
  *   getRedis() — returns a shared ioredis instance for direct use
- *     (adaptive-rate state, config caching, etc.)
+ *     (config caching, etc.)
  *
  * Connection guide (Upstash):
  *   console.upstash.com → your database → Details tab → "ioredis"
@@ -61,7 +61,7 @@ export function getBullMQConnection(): BullMQConnection {
 }
 
 // ── Direct ioredis instance for non-BullMQ use ────────────────────────────
-// Used by: adaptive-rate.ts (rate state), send-worker (config cache)
+// Used by: send-worker (config cache)
 
 let _redis: IORedis | null = null
 let _connectionState: 'disconnected' | 'connecting' | 'ready' | 'error' = 'disconnected'

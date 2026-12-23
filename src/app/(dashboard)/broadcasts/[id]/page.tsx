@@ -35,7 +35,14 @@ import {
   Archive,
   ArchiveRestore,
   XCircle,
+  Play,
 } from 'lucide-react';
+import {
+  estimateSeconds,
+  formatDuration,
+  measuredRate,
+  normalizeSendRate,
+} from '@/lib/broadcasts/send-rate';
 import { toast } from 'sonner';
 import {
   getBroadcastStatus,
@@ -160,6 +167,28 @@ export default function BroadcastDetailPage() {
   const [archiving, setArchiving] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+
+  const [starting, setStarting] = useState(false);
+
+  async function handleStart() {
+    setStarting(true);
+    try {
+      const res = await fetch(`/api/broadcasts/${broadcastId}/launch`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error ?? 'Failed to start broadcast');
+      } else if (data.status === 'scheduled') {
+        toast.success(`Broadcast scheduled for ${new Date(data.scheduledAt).toLocaleString()}.`);
+      } else {
+        toast.success('Broadcast started.');
+      }
+    } catch {
+      toast.error('Failed to start broadcast');
+    } finally {
+      setStarting(false);
+      fetchData(true);
+    }
+  }
 
   const isArchived = broadcast?.status === 'archived';
   const canCancel = ['queued', 'scheduled', 'sending', 'paused'].includes(broadcast?.status ?? '');
@@ -323,6 +352,11 @@ export default function BroadcastDetailPage() {
   }
 
   const status = getBroadcastStatus(broadcast.status);
+  const sendRate = normalizeSendRate(broadcast.send_rate_per_sec);
+  const actualRate = measuredRate(recipients.map((r) => r.sent_at));
+  const isReadyDraft = broadcast.status === 'draft' && broadcast.total_recipients > 0;
+  const scheduledInFuture =
+    !!broadcast.scheduled_at && new Date(broadcast.scheduled_at).getTime() - Date.now() >= 60_000;
 
   const funnelSteps: FunnelStep[] = [
     { label: 'Sent', value: broadcast.sent_count, color: 'bg-primary' },
@@ -378,6 +412,13 @@ export default function BroadcastDetailPage() {
               <span>-</span>
               <span>
                 Created {new Date(broadcast.created_at).toLocaleDateString()}
+              </span>
+              <span>-</span>
+              <span>
+                Speed {sendRate} msg/sec
+                {actualRate !== null && (
+                  <span className="text-slate-500"> (actual {actualRate.toFixed(1)}/sec)</span>
+                )}
               </span>
               {broadcast.status === 'scheduled' && broadcast.scheduled_at && (
                 <>
@@ -486,6 +527,42 @@ export default function BroadcastDetailPage() {
           </Button>
         )}
       </div>
+
+      {/* Saved broadcast, not started yet */}
+      {broadcast.status === 'draft' && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-primary/30 bg-primary/5 p-4">
+          {isReadyDraft ? (
+            <>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-white">Ready to send</p>
+                <p className="text-sm text-slate-300">
+                  {broadcast.total_recipients.toLocaleString()} contacts · {sendRate} msg/sec · about{' '}
+                  {formatDuration(estimateSeconds(broadcast.total_recipients, sendRate))}
+                </p>
+                {broadcast.scheduled_at && (
+                  <p className="text-xs text-blue-400">
+                    {scheduledInFuture
+                      ? `Will be scheduled for ${new Date(broadcast.scheduled_at).toLocaleString()}`
+                      : `Scheduled time ${new Date(broadcast.scheduled_at).toLocaleString()} has passed — it will send right away`}
+                  </p>
+                )}
+              </div>
+              <Button
+                onClick={handleStart}
+                disabled={starting}
+                className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                {scheduledInFuture ? 'Schedule Broadcast' : 'Start Broadcasting'}
+              </Button>
+            </>
+          ) : (
+            <p className="text-sm text-slate-300">
+              This draft has no contacts, so it can&apos;t be sent. Create a new broadcast to choose an audience.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Stats — 6 cards: Total / Sent / Delivered / Read / Replied / Failed */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">

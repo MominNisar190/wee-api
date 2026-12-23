@@ -217,6 +217,8 @@ export interface Broadcast {
   template_variables?: Record<string, unknown>;
   audience_filter?: Record<string, unknown>;
   scheduled_at?: string;
+  /** Messages per second chosen when saving (migration 023). */
+  send_rate_per_sec?: number;
   status: BroadcastStatus;
   total_recipients: number;
   sent_count: number;

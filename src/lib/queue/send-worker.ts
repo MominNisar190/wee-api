@@ -9,11 +9,12 @@
  *     for non-retryable errors, so aggregate counts are not polluted during
  *     the retry window.
  *
- * recordSendResult is called EXACTLY ONCE per job execution:
- *   - On success:            recordSendResult(true)
- *   - On non-retryable fail: recordSendResult(false)  then return
- *   - On retryable fail:     recordSendResult(false)  then throw
- *   The old code had a double-call bug on the failure path.
+ * Pacing:
+ *   Speed is set by the campaign worker, which gives each job a delay so
+ *   jobs become runnable at exactly the broadcast's send_rate_per_sec.
+ *   This worker therefore sends as soon as a job is handed to it — no
+ *   extra sleeps or cooldowns, which would make the real speed lower than
+ *   the speed the owner picked.
  *
  * Phone variant exhaustion:
  *   If ALL phone variants fail with isRecipientNotAllowedError, the
@@ -29,10 +30,6 @@ import {
   phoneVariants,
   isRecipientNotAllowedError,
 } from '@/lib/whatsapp/phone-utils'
-import {
-  recordSendResult,
-  getNextSendDelay,
-} from './adaptive-rate'
 import { isFinalAttemptInProcessor } from './attempts'
 import { removeBroadcastInboxCopies } from '@/lib/broadcasts/inbox-cleanup'
 
@@ -42,6 +39,9 @@ function supabaseAdmin() {
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
   )
 }
+
+/** In-flight sends per worker process. See startSendWorkers. */
+export const SEND_CONCURRENCY = 40
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -115,15 +115,6 @@ export async function processSend(job: Job<SendJobData>) {
       await removeBroadcastInboxCopies(db, { recipientIds: [recipientId] })
     }
     return { success: false, phone, messageId: null, skipped: recipientRow?.status ?? 'missing' }
-  }
-
-  // Respect adaptive pause before sending
-  // Check both per-broadcast and per-user (phone-number-level) rate state
-  const pauseDelay = await getNextSendDelay(redis, broadcastId)
-  const userPauseDelay = await getNextSendDelay(redis, `user:${userId}`)
-  const effectivePause = Math.max(pauseDelay, userPauseDelay)
-  if (effectivePause > 0) {
-    await sleep(effectivePause)
   }
 
   // Load WhatsApp config (cached in Redis for 60s to avoid N+1 DB reads)
@@ -253,16 +244,6 @@ export async function processSend(job: Job<SendJobData>) {
     await removeBroadcastInboxCopies(db, { recipientIds: [recipientId] })
   }
 
-  // ── Adaptive rate: record result EXACTLY ONCE ─────────────────────────────
-  // Record against both the broadcast-level and user-level (phone-number-level)
-  // rate state so concurrent campaigns share the same send rate budget.
-  const { state, delayMs } = await recordSendResult(redis, broadcastId, success)
-  await recordSendResult(redis, `user:${userId}`, success)
-
-  if (state.paused) {
-    console.warn(`[send-worker] Broadcast ${broadcastId} paused due to error spike.`)
-  }
-
   // Finalize on every terminal path — including failures. Previously only
   // the success path finalized, so a broadcast whose last recipient failed
   // stayed `sending` forever.
@@ -277,10 +258,6 @@ export async function processSend(job: Job<SendJobData>) {
       throw new Error(lastError ?? 'Send failed — will retry')
     }
     return { success: false, phone, messageId: null }
-  }
-
-  if (delayMs > 0) {
-    await sleep(delayMs)
   }
 
   return { success: true, phone, messageId: sentMessageId }
@@ -345,9 +322,13 @@ export async function startSendWorkers(count = 3) {
     const delay = i === 0 ? 0 : i === 1 ? rand(100, 300) : rand(300, 700) * i
     await sleep(delay)
 
+    // Each send spends ~0.5–1.5 s on Meta + Supabase round trips. To keep up
+    // with 80 jobs released per second, ~80–120 sends must be in flight at
+    // once: 3 workers × 40. The campaign worker's per-job delays set the
+    // speed; the limiter is only a global ceiling.
     const worker = new Worker<SendJobData>('broadcast-send', processSend, {
       connection: getBullMQConnection(),
-      concurrency: 10,
+      concurrency: SEND_CONCURRENCY,
       limiter: { max: 100, duration: 1000 },
     })
 

@@ -241,6 +241,7 @@ describe('API route auth pattern audit', () => {
 
   const userAuthRoutes = [
     'src/app/api/broadcasts/start/route.ts',
+    'src/app/api/broadcasts/[id]/launch/route.ts',
     'src/app/api/broadcasts/status/[id]/route.ts',
     'src/app/api/whatsapp/send/route.ts',
     'src/app/api/whatsapp/config/route.ts',

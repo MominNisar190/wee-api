@@ -13,7 +13,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { ArrowLeft, Send, Loader2, Users, Save, CalendarClock } from 'lucide-react';
+import { ArrowLeft, Send, Loader2, Users, Save, CalendarClock, Gauge } from 'lucide-react';
+import {
+  SEND_RATES,
+  estimateSeconds,
+  formatDuration,
+  type SendRate,
+} from '@/lib/broadcasts/send-rate';
 
 interface AudienceConfig {
   type: string;
@@ -27,9 +33,10 @@ interface Step4Props {
   onNameChange: (name: string) => void;
   template: MessageTemplate;
   audience: AudienceConfig;
-  /** Called with an ISO time when scheduling, or nothing to send now. */
-  onSend: (scheduledAt?: string) => void;
-  onSaveDraft?: () => void;
+  sendRate: SendRate;
+  onSendRateChange: (rate: SendRate) => void;
+  /** Saves the broadcast. Called with an ISO time when scheduling. */
+  onSave: (scheduledAt?: string) => void;
   onBack: () => void;
   isProcessing: boolean;
   progress: number;
@@ -40,8 +47,9 @@ export function Step4ScheduleSend({
   onNameChange,
   template,
   audience,
-  onSend,
-  onSaveDraft,
+  sendRate,
+  onSendRateChange,
+  onSave,
   onBack,
   isProcessing,
   progress,
@@ -128,9 +136,9 @@ export function Step4ScheduleSend({
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-lg font-semibold text-white">Review & Send</h2>
+        <h2 className="text-lg font-semibold text-white">Review & Save</h2>
         <p className="mt-1 text-sm text-slate-400">
-          Name your broadcast, review the details, and send.
+          Name your broadcast, pick a sending speed and save it. You start sending from the broadcast page.
         </p>
       </div>
 
@@ -177,12 +185,49 @@ export function Step4ScheduleSend({
         </div>
       </div>
 
+      {/* Sending speed */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <Gauge className="h-4 w-4 text-primary" />
+          <p className="text-sm font-medium text-white">Sending speed</p>
+        </div>
+        <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Sending speed">
+          {SEND_RATES.map((rate) => (
+            <button
+              key={rate}
+              type="button"
+              role="radio"
+              aria-checked={sendRate === rate}
+              onClick={() => onSendRateChange(rate)}
+              disabled={isProcessing}
+              className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                sendRate === rate
+                  ? 'border-primary/40 bg-primary/10'
+                  : 'border-slate-700 hover:bg-slate-800'
+              }`}
+            >
+              <p className={`text-sm font-semibold ${sendRate === rate ? 'text-primary' : 'text-white'}`}>
+                {rate} msg/sec
+              </p>
+              <p className="text-xs text-slate-400">
+                {loadingReach
+                  ? '…'
+                  : `~${formatDuration(estimateSeconds(estimatedReach, rate))}`}
+              </p>
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-slate-500">
+          80 msg/sec is WhatsApp&apos;s default limit per phone number.
+        </p>
+      </div>
+
       {/* When to send */}
       <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
         <p className="text-sm font-medium text-white">When to send</p>
         <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="When to send">
           {([
-            { key: 'now', label: 'Send now', icon: Send },
+            { key: 'now', label: 'Send when I press Start', icon: Send },
             { key: 'later', label: 'Schedule for later', icon: CalendarClock },
           ] as const).map(({ key, label, icon: Icon }) => (
             <button
@@ -229,7 +274,7 @@ export function Step4ScheduleSend({
           <div className="mb-2 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
-              <p className="text-sm font-medium text-white">Sending broadcast...</p>
+              <p className="text-sm font-medium text-white">Saving broadcast and contacts…</p>
             </div>
             <span className="text-xs font-medium text-primary">{progress}%</span>
           </div>
@@ -254,18 +299,6 @@ export function Step4ScheduleSend({
         </Button>
 
         <div className="flex items-center gap-2">
-          {onSaveDraft && (
-            <Button
-              variant="outline"
-              onClick={onSaveDraft}
-              disabled={!name.trim() || isProcessing}
-              className="border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
-            >
-              <Save className="h-4 w-4" />
-              Save as Draft
-            </Button>
-          )}
-
           <Button
             disabled={!canSubmit}
             onClick={() => {
@@ -275,26 +308,22 @@ export function Step4ScheduleSend({
             }}
             className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
           >
-            {mode === 'later' ? <CalendarClock className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-            {mode === 'later' ? 'Schedule Broadcast' : 'Send Broadcast'}
+            <Save className="h-4 w-4" />
+            Save Broadcast
           </Button>
           <Dialog open={showConfirm} onOpenChange={setShowConfirm}>
           <DialogContent className="border-slate-700 bg-slate-900 sm:max-w-md">
             <DialogHeader>
-              <DialogTitle className="text-white">
-                {mode === 'later' ? 'Confirm Schedule' : 'Confirm Broadcast'}
-              </DialogTitle>
+              <DialogTitle className="text-white">Save broadcast</DialogTitle>
               <DialogDescription className="text-slate-400">
-                {mode === 'later' ? 'This broadcast will be sent to ' : 'You are about to send this broadcast to '}
                 <span className="font-medium text-white">{estimatedReach.toLocaleString()}</span>{' '}
-                contacts using the{' '}
-                <span className="font-medium text-white">{template.name}</span> template
+                contacts with the{' '}
+                <span className="font-medium text-white">{template.name}</span> template at{' '}
+                <span className="font-medium text-white">{sendRate} msg/sec</span>
                 {mode === 'later' && scheduleDate ? (
-                  <> on <span className="font-medium text-white">{scheduleDate.toLocaleString()}</span>.
-                    You can cancel it from the broadcast page until then.</>
-                ) : (
-                  <>. You can cancel it while it is sending, but messages already delivered can&apos;t be recalled.</>
-                )}
+                  <>, scheduled for <span className="font-medium text-white">{scheduleDate.toLocaleString()}</span></>
+                ) : null}
+                . Nothing is sent yet: after saving, press <span className="font-medium text-white">Start Broadcasting</span> on the broadcast page.
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
@@ -315,12 +344,12 @@ export function Step4ScheduleSend({
                     return;
                   }
                   setShowConfirm(false);
-                  onSend(mode === 'later' && scheduleDate ? scheduleDate.toISOString() : undefined);
+                  onSave(mode === 'later' && scheduleDate ? scheduleDate.toISOString() : undefined);
                 }}
                 className="bg-primary text-primary-foreground hover:bg-primary/90"
               >
-                {mode === 'later' ? <CalendarClock className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-                {mode === 'later' ? 'Confirm & Schedule' : 'Confirm & Send'}
+                <Save className="h-4 w-4" />
+                Save
               </Button>
             </DialogFooter>
           </DialogContent>

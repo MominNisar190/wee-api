@@ -89,9 +89,15 @@ describe('cancellation guards in code', () => {
     expect(src).toMatch(/update\(\{ status: 'sending' \}\)[\s\S]{0,80}\.in\('status', \['queued', 'scheduled'\]\)/)
   })
 
-  it('start route enqueues scheduled broadcasts with a delay', () => {
+  it('start route validates the schedule and saves without enqueueing', () => {
     const src = read('src/app/api/broadcasts/start/route.ts')
     expect(src).toContain('parseScheduledAt(scheduled_at)')
-    expect(src).toMatch(/enqueueCampaign\(broadcast\.id, user\.id, schedule\.scheduled \? schedule\.delayMs : 0\)/)
+    expect(src).not.toContain('enqueueCampaign')
+  })
+
+  it('launch route enqueues scheduled broadcasts with a delay', () => {
+    const src = read('src/app/api/broadcasts/[id]/launch/route.ts')
+    expect(src).toContain('parseScheduledAt(broadcast.scheduled_at)')
+    expect(src).toMatch(/enqueueCampaign\(broadcastId, user\.id, delayMs\)/)
   })
 })
