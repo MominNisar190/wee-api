@@ -17,9 +17,11 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  ListChecks,
+  Search,
 } from 'lucide-react';
 
-type AudienceType = 'all' | 'tags' | 'custom_field' | 'csv';
+type AudienceType = 'all' | 'manual' | 'tags' | 'custom_field' | 'csv';
 type CustomFieldOperator = 'is' | 'is_not' | 'contains';
 
 interface CustomFieldFilter {
@@ -44,6 +46,8 @@ interface AudienceConfig {
   tagIds?: string[];
   customField?: CustomFieldFilter;
   csvContacts?: CsvContact[];
+  /** Contacts picked one by one (type 'manual'). */
+  contactIds?: string[];
   excludeTagIds?: string[];
 }
 
@@ -61,6 +65,7 @@ const audienceOptions: {
   icon: typeof Users;
 }[] = [
   { type: 'all', label: 'All Contacts', description: 'Send to every contact in your database', icon: Users },
+  { type: 'manual', label: 'Select Contacts', description: 'Pick contacts one by one from your list', icon: ListChecks },
   { type: 'tags', label: 'Filter by Tags', description: 'Target contacts with specific tags', icon: Tags },
   { type: 'custom_field', label: 'Custom Field', description: 'Filter by a custom field value', icon: Filter },
   { type: 'csv', label: 'Upload CSV', description: 'Upload a list of contacts', icon: Upload },
@@ -345,6 +350,165 @@ function CsvUploadPanel({ csvContacts, onChange }: CsvUploadPanelProps) {
   )
 }
 
+// ── Contact picker panel ───────────────────────────────────────────────────
+
+interface PickerContact {
+  id: string
+  name: string | null
+  phone: string
+}
+
+/** Rows rendered at once; search narrows the list further. */
+const PICKER_RENDER_LIMIT = 300
+/** Supabase returns at most 1000 rows per request — page through them. */
+const PICKER_PAGE = 1000
+
+interface ContactPickerPanelProps {
+  selectedIds: string[]
+  onChange: (ids: string[]) => void
+}
+
+function ContactPickerPanel({ selectedIds, onChange }: ContactPickerPanelProps) {
+  const [contacts, setContacts] = useState<PickerContact[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [search, setSearch] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    async function load() {
+      const supabase = createClient()
+      const all: PickerContact[] = []
+      for (let from = 0; ; from += PICKER_PAGE) {
+        const { data, error } = await supabase
+          .from('contacts')
+          .select('id, name, phone')
+          .order('name', { ascending: true })
+          .range(from, from + PICKER_PAGE - 1)
+        if (cancelled) return
+        if (error) {
+          setLoadError(error.message)
+          break
+        }
+        all.push(...((data ?? []) as PickerContact[]))
+        if (!data || data.length < PICKER_PAGE) break
+      }
+      if (!cancelled) {
+        setContacts(all)
+        setLoading(false)
+      }
+    }
+    load()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const selected = new Set(selectedIds)
+  const term = search.trim().toLowerCase()
+  const termDigits = term.replace(/\D/g, '')
+  const filtered = term
+    ? contacts.filter(
+        (c) =>
+          (c.name ?? '').toLowerCase().includes(term) ||
+          (termDigits.length > 0 && c.phone.replace(/\D/g, '').includes(termDigits)),
+      )
+    : contacts
+  const visible = filtered.slice(0, PICKER_RENDER_LIMIT)
+  const allFilteredSelected = filtered.length > 0 && filtered.every((c) => selected.has(c.id))
+
+  function toggle(id: string) {
+    const next = new Set(selected)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    onChange([...next])
+  }
+
+  function toggleAllFiltered() {
+    const next = new Set(selected)
+    if (allFilteredSelected) filtered.forEach((c) => next.delete(c.id))
+    else filtered.forEach((c) => next.add(c.id))
+    onChange([...next])
+  }
+
+  return (
+    <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm font-medium text-white">Select Contacts</p>
+        <span className="text-xs text-primary">{selectedIds.length.toLocaleString()} selected</span>
+      </div>
+
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search by name or number"
+          className="h-9 w-full rounded-lg border border-slate-700 bg-slate-800 pl-8 pr-2.5 text-sm text-white outline-none placeholder:text-slate-500 focus:border-primary focus:ring-1 focus:ring-primary"
+        />
+      </div>
+
+      {loading ? (
+        <div className="flex items-center gap-2 py-4">
+          <Loader2 className="h-4 w-4 animate-spin text-primary" />
+          <span className="text-xs text-slate-400">Loading contacts…</span>
+        </div>
+      ) : loadError ? (
+        <p className="text-xs text-red-400">Could not load contacts: {loadError}</p>
+      ) : contacts.length === 0 ? (
+        <p className="text-xs text-slate-400">No contacts yet. Add or import contacts first.</p>
+      ) : (
+        <>
+          <div className="flex items-center justify-between text-xs">
+            <button
+              type="button"
+              onClick={toggleAllFiltered}
+              disabled={filtered.length === 0}
+              className="text-primary hover:text-primary/80 disabled:opacity-40"
+            >
+              {allFilteredSelected ? 'Unselect' : 'Select'} all{term ? ' matching' : ''} ({filtered.length.toLocaleString()})
+            </button>
+            {selectedIds.length > 0 && (
+              <button type="button" onClick={() => onChange([])} className="text-slate-400 hover:text-white">
+                Clear selection
+              </button>
+            )}
+          </div>
+
+          <div className="max-h-80 overflow-y-auto rounded-lg border border-slate-800">
+            {visible.length === 0 ? (
+              <p className="px-3 py-4 text-xs text-slate-500">No contacts match “{search}”.</p>
+            ) : (
+              visible.map((c) => (
+                <label
+                  key={c.id}
+                  className="flex cursor-pointer items-center gap-3 border-b border-slate-800/60 px-3 py-2 last:border-0 hover:bg-slate-800/40"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected.has(c.id)}
+                    onChange={() => toggle(c.id)}
+                    className="h-4 w-4 accent-primary"
+                  />
+                  <span className="min-w-0 flex-1 truncate text-sm text-white">{c.name || '—'}</span>
+                  <span className="font-mono text-xs text-slate-400">{c.phone}</span>
+                </label>
+              ))
+            )}
+          </div>
+          {filtered.length > PICKER_RENDER_LIMIT && (
+            <p className="text-xs text-slate-500">
+              Showing {PICKER_RENDER_LIMIT} of {filtered.length.toLocaleString()} — search to narrow the list.
+              “Select all” still includes every matching contact.
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 // ── Main component ─────────────────────────────────────────────────────────
 
 export function Step2SelectAudience({ audience, onUpdate, onNext, onBack }: Step2Props) {
@@ -392,6 +556,8 @@ export function Step2SelectAudience({ audience, onUpdate, onNext, onBack }: Step
 
       if (audience.type === 'all') {
         // handled below
+      } else if (audience.type === 'manual' && audience.contactIds?.length) {
+        baseIds = new Set(audience.contactIds);
       } else if (audience.type === 'tags' && audience.tagIds?.length) {
         const { data } = await supabase.from('contact_tags').select('contact_id').in('tag_id', audience.tagIds);
         baseIds = new Set((data ?? []).map((r) => r.contact_id));
@@ -427,7 +593,7 @@ export function Step2SelectAudience({ audience, onUpdate, onNext, onBack }: Step
     } finally {
       setLoadingCount(false);
     }
-  }, [audience.type, audience.tagIds, audience.customField, audience.csvContacts, audience.excludeTagIds]);
+  }, [audience.type, audience.tagIds, audience.customField, audience.csvContacts, audience.contactIds, audience.excludeTagIds]);
 
   useEffect(() => { fetchEstimatedCount(); }, [fetchEstimatedCount]);
 
@@ -448,6 +614,7 @@ export function Step2SelectAudience({ audience, onUpdate, onNext, onBack }: Step
 
   const isValid =
     audience.type === 'all' ||
+    (audience.type === 'manual' && !!audience.contactIds?.length) ||
     (audience.type === 'tags' && !!audience.tagIds?.length) ||
     (audience.type === 'custom_field' && !!audience.customField?.fieldId && !!audience.customField.value) ||
     (audience.type === 'csv' && !!audience.csvContacts?.length);
@@ -473,6 +640,7 @@ export function Step2SelectAudience({ audience, onUpdate, onNext, onBack }: Step
                 tagIds: option.type === 'tags' ? audience.tagIds : undefined,
                 customField: option.type === 'custom_field' ? audience.customField : undefined,
                 csvContacts: option.type === 'csv' ? audience.csvContacts : undefined,
+                contactIds: option.type === 'manual' ? audience.contactIds : undefined,
               })}
               className={`flex items-start gap-3 rounded-xl border p-4 text-left transition-all ${
                 isSelected ? 'border-primary bg-primary/5 ring-1 ring-primary/30' : 'border-slate-800 bg-slate-900/50 hover:border-slate-700'
@@ -489,6 +657,14 @@ export function Step2SelectAudience({ audience, onUpdate, onNext, onBack }: Step
           );
         })}
       </div>
+
+      {/* Contact picker panel */}
+      {audience.type === 'manual' && (
+        <ContactPickerPanel
+          selectedIds={audience.contactIds ?? []}
+          onChange={(ids) => onUpdate({ ...audience, contactIds: ids })}
+        />
+      )}
 
       {/* Tags panel */}
       {audience.type === 'tags' && (

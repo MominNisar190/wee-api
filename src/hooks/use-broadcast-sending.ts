@@ -18,12 +18,17 @@ export interface CustomFieldFilter {
 }
 
 export interface AudienceConfig {
-  type: 'all' | 'tags' | 'custom_field' | 'csv';
+  type: 'all' | 'manual' | 'tags' | 'custom_field' | 'csv';
   tagIds?: string[];
   customField?: CustomFieldFilter;
   csvContacts?: { phone: string; name?: string }[];
+  /** Contacts picked one by one (type 'manual'). */
+  contactIds?: string[];
   excludeTagIds?: string[];
 }
+
+/** Ids per `.in()` request — keeps the PostgREST URL well under its length limit. */
+const ID_BATCH = 200;
 
 interface BroadcastPayload {
   name: string;
@@ -85,6 +90,16 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
       const { data, error } = await supabase.from('contacts').select('*');
       if (error) throw new Error(`Failed to fetch contacts: ${error.message}`);
       contacts = data ?? [];
+    } else if (audience.type === 'manual' && audience.contactIds?.length) {
+      const ids = [...new Set(audience.contactIds)];
+      for (let i = 0; i < ids.length; i += ID_BATCH) {
+        const { data, error } = await supabase
+          .from('contacts')
+          .select('*')
+          .in('id', ids.slice(i, i + ID_BATCH));
+        if (error) throw new Error(`Failed to fetch selected contacts: ${error.message}`);
+        contacts.push(...((data ?? []) as Contact[]));
+      }
     } else if (audience.type === 'tags' && audience.tagIds?.length) {
       const { data: contactTags, error: tagError } = await supabase
         .from('contact_tags')
@@ -215,6 +230,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
           audience_filter: {
             type: payload.audience.type,
             tagIds: payload.audience.tagIds,
+            selectedCount: payload.audience.contactIds?.length,
             customField: payload.audience.customField,
             excludeTagIds: payload.audience.excludeTagIds,
           },

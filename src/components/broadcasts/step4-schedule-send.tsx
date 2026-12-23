@@ -26,6 +26,8 @@ interface AudienceConfig {
   tagIds?: string[];
   csvContacts?: { phone: string; name?: string }[];
   customField?: { fieldId: string; operator: string; value: string };
+  contactIds?: string[];
+  excludeTagIds?: string[];
 }
 
 interface Step4Props {
@@ -99,6 +101,8 @@ export function Step4ScheduleSend({
 
           const uniqueIds = new Set((contactTags ?? []).map((ct) => ct.contact_id));
           setEstimatedReach(uniqueIds.size);
+        } else if (audience.type === 'manual' && audience.contactIds) {
+          setEstimatedReach(new Set(audience.contactIds).size);
         } else if (audience.type === 'csv' && audience.csvContacts) {
           setEstimatedReach(audience.csvContacts.length);
         } else if (audience.type === 'custom_field' && audience.customField?.fieldId && audience.customField.value) {
@@ -127,6 +131,8 @@ export function Step4ScheduleSend({
   const audienceLabel =
     audience.type === 'all'
       ? 'All Contacts'
+      : audience.type === 'manual'
+        ? `Selected contacts (${audience.contactIds?.length ?? 0})`
       : audience.type === 'tags'
         ? `Tags (${audience.tagIds?.length ?? 0} selected)`
         : audience.type === 'csv'
