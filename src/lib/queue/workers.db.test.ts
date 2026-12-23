@@ -441,6 +441,23 @@ describe('delivery guard', () => {
     expect(await broadcast(broadcastId)).toMatchObject({ status: 'sent', sent_count: 2, failed_count: 0 })
   })
 
+  it('marks many skipped recipients in a few bulk updates, not one per recipient', async () => {
+    const list = phones(50)
+    for (const p of list) await pastFailure(p, '131049: capped', 1)
+    const { broadcastId } = await seedBroadcast(db, userId, list)
+
+    let recipientUpdates = 0
+    hook = ({ table, op }) => {
+      if (table === 'broadcast_recipients' && op === 'update') recipientUpdates++
+    }
+    const result = await processCampaign(campaignJob(broadcastId))
+    hook = undefined
+
+    expect(result).toMatchObject({ enqueued: 0, guarded: 50 })
+    expect(recipientUpdates).toBeLessThanOrEqual(2)
+    expect((await recipients(broadcastId)).every((r) => r.status === 'cancelled')).toBe(true)
+  })
+
   it('a broadcast where every recipient is skipped is finalized instead of stuck in sending', async () => {
     const [p] = phones(1)
     await pastFailure(p, '131026: Message undeliverable', 2)

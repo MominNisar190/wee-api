@@ -345,6 +345,33 @@ describe('inbound messages', () => {
     expect(msg.content_type).toBe('text')
   })
 
+  it('a message without a sender profile (no contacts entry) is still stored', async () => {
+    const payload: WebhookPayload = {
+      entry: [{ id: 'WABA', changes: [{ field: 'messages', value: {
+        messaging_product: 'whatsapp',
+        metadata: { display_phone_number: '1555', phone_number_id: PNID },
+        contacts: [{ wa_id: '15557770004' }],
+        messages: [{ id: 'wamid.NOPROFILE', from: '15557770004', timestamp: '1700000000', type: 'text', text: { body: 'hi' } }],
+      } }] }],
+    }
+    await processWebhook(payload)
+
+    const noContacts: WebhookPayload = {
+      entry: [{ id: 'WABA', changes: [{ field: 'messages', value: {
+        messaging_product: 'whatsapp',
+        metadata: { display_phone_number: '1555', phone_number_id: PNID },
+        messages: [{ id: 'wamid.NOCONTACTS', from: '15557770005', timestamp: '1700000000', type: 'text', text: { body: 'yo' } }],
+      } }] }],
+    }
+    await processWebhook(noContacts)
+
+    const msgs = await all<{ message_id: string; content_text: string }>(
+      db,
+      `SELECT message_id, content_text FROM messages WHERE message_id IN ('wamid.NOPROFILE', 'wamid.NOCONTACTS') ORDER BY message_id`,
+    )
+    expect(msgs.map((m) => m.content_text)).toEqual(['yo', 'hi'])
+  })
+
   it('a DB failure while processing an inbound message throws (so the event is retried)', async () => {
     hook = ({ table }) => {
       if (table === 'contacts') throw new Error('connection reset')

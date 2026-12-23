@@ -302,23 +302,29 @@ export async function processCampaign(job: Job<CampaignJobData>) {
 
   const jobBatch: { name: string; data: SendJobData; opts: { jobId: string; delay?: number } }[] = []
 
+  // Recipients that won't be sent are collected here and written in bulk
+  // after the loop — one UPDATE per (status, reason) group instead of one
+  // per recipient. With hundreds of skipped contacts, per-row updates took
+  // minutes before the first message was enqueued.
+  const notSent = new Map<string, { status: 'failed' | 'cancelled'; message: string; ids: string[] }>()
+  const markNotSent = (status: 'failed' | 'cancelled', message: string, id: string) => {
+    const key = `${status}\u0000${message}`
+    const group = notSent.get(key) ?? { status, message, ids: [] }
+    group.ids.push(id)
+    notSent.set(key, group)
+  }
+
   for (const recipient of recipients) {
     const contact = recipient.contact as Contact | null
     if (!contact?.phone) {
-      await db
-        .from('broadcast_recipients')
-        .update({ status: 'failed', error_message: 'No phone number' })
-        .eq('id', recipient.id)
+      markNotSent('failed', 'No phone number', recipient.id)
       skipped++
       continue
     }
 
     const sanitized = sanitizePhoneForMeta(contact.phone)
     if (!isValidE164(sanitized)) {
-      await db
-        .from('broadcast_recipients')
-        .update({ status: 'failed', error_message: 'Invalid phone number format' })
-        .eq('id', recipient.id)
+      markNotSent('failed', 'Invalid phone number format', recipient.id)
       skipped++
       continue
     }
@@ -327,10 +333,7 @@ export async function processCampaign(job: Job<CampaignJobData>) {
     if (guardReason) {
       // 'cancelled', not 'failed': nothing was sent, so it must not count
       // as a delivery failure on this broadcast.
-      await db
-        .from('broadcast_recipients')
-        .update({ status: 'cancelled', error_message: guardReason })
-        .eq('id', recipient.id)
+      markNotSent('cancelled', guardReason, recipient.id)
       guarded++
       continue
     }
@@ -344,10 +347,7 @@ export async function processCampaign(job: Job<CampaignJobData>) {
     const extras = resolveExtraParams(extraParams, variables, contact, customValueIndex.get(contact.id))
     if (extras.missing.length) {
       // Fail here with a clear reason instead of letting Meta reject it.
-      await db
-        .from('broadcast_recipients')
-        .update({ status: 'failed', error_message: `Missing value for ${extras.missing.join(', ')}` })
-        .eq('id', recipient.id)
+      markNotSent('failed', `Missing value for ${extras.missing.join(', ')}`, recipient.id)
       skipped++
       continue
     }
@@ -371,6 +371,20 @@ export async function processCampaign(job: Job<CampaignJobData>) {
       },
     })
     enqueued++
+  }
+
+  // Bulk-write the recipients that won't be sent. `.eq('status','pending')`
+  // keeps a concurrent cancel from being overwritten.
+  const UPDATE_CHUNK = 300
+  for (const group of notSent.values()) {
+    for (let i = 0; i < group.ids.length; i += UPDATE_CHUNK) {
+      const { error: markErr } = await db
+        .from('broadcast_recipients')
+        .update({ status: group.status, error_message: group.message })
+        .in('id', group.ids.slice(i, i + UPDATE_CHUNK))
+        .eq('status', 'pending')
+      if (markErr) throw new Error(`Failed to mark skipped recipients: ${markErr.message}`)
+    }
   }
 
   // 5. Write inbox conversations + messages BEFORE enqueueing any send.

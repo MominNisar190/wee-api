@@ -90,7 +90,7 @@ export interface WhatsAppWebhookEntry {
         phone_number_id: string
       }
       contacts?: Array<{
-        profile: { name: string }
+        profile?: { name?: string }
         wa_id: string
       }>
       messages?: WhatsAppMessage[]
@@ -198,7 +198,9 @@ export async function processWebhook(body: WebhookPayload) {
       }
 
       // Handle incoming messages
-      if (!value.messages || !value.contacts) continue
+      // `contacts` (sender profile) is optional in Meta's payload — a message
+      // without it is still a message, so don't drop it.
+      if (!value.messages) continue
 
       const phoneNumberId = value.metadata.phone_number_id
 
@@ -245,8 +247,8 @@ export async function processWebhook(body: WebhookPayload) {
         // NOT guaranteed to be index-aligned with `messages`. Look up the
         // sender by wa_id (== message.from) instead of assuming [i] matches.
         const contact =
-          value.contacts.find((c) => c.wa_id === message.from) ??
-          value.contacts[0]
+          value.contacts?.find((c) => c.wa_id === message.from) ??
+          value.contacts?.[0]
 
         await processMessage(
           message,
@@ -420,7 +422,7 @@ async function handleReaction(
 
 async function processMessage(
   message: WhatsAppMessage,
-  contact: { profile: { name: string }; wa_id: string },
+  contact: { profile?: { name?: string }; wa_id: string } | undefined,
   userId: string,
   accessToken: string
 ) {
@@ -445,7 +447,10 @@ async function processMessage(
   }
 
   const senderPhone = normalizePhone(message.from)
-  const contactName = contact.profile.name
+  // Meta sometimes omits the sender profile (or its name). Fall back to an
+  // empty name: findOrCreateContact then keeps the existing name, or uses
+  // the phone number for a new contact.
+  const contactName = contact?.profile?.name ?? ''
 
   // Find or create contact. A null here is a DB failure — throw so the
   // stored event is retried instead of silently dropping the message.
