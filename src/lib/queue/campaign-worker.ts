@@ -214,7 +214,6 @@ export async function processCampaign(job: Job<CampaignJobData>) {
       .from('broadcast_recipients')
       .select('id', { count: 'exact', head: true })
       .eq('broadcast_id', broadcastId)
-      // 'cancelled' includes recipients skipped by the delivery guard.
       .in('status', ['sent', 'delivered', 'read', 'replied', 'failed', 'cancelled'])
 
     const totalRecipients: number = broadcast.total_recipients ?? 0
@@ -331,9 +330,10 @@ export async function processCampaign(job: Job<CampaignJobData>) {
 
     const guardReason = skipReasons.get(contact.id)
     if (guardReason) {
-      // 'cancelled', not 'failed': nothing was sent, so it must not count
-      // as a delivery failure on this broadcast.
-      markNotSent('cancelled', guardReason, recipient.id)
+      // Shown and counted as 'failed' (with the "Skipped: …" reason) so the
+      // owner sees it next to the other undeliverable numbers. 'cancelled'
+      // stays reserved for recipients the owner stopped.
+      markNotSent('failed', guardReason, recipient.id)
       guarded++
       continue
     }

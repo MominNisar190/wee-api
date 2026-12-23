@@ -431,14 +431,14 @@ describe('delivery guard', () => {
         [broadcastId],
       )).map((r) => [r.contact_phone, r]),
     )
-    expect(byPhone.get(notOnWa)).toMatchObject({ status: 'cancelled' })
+    expect(byPhone.get(notOnWa)).toMatchObject({ status: 'failed' })
     expect(byPhone.get(notOnWa)?.error_message).toMatch(/^Skipped: number not on WhatsApp/)
-    expect(byPhone.get(capped)).toMatchObject({ status: 'cancelled' })
-    expect(byPhone.get(oldCap)).toMatchObject({ status: 'cancelled' })
+    expect(byPhone.get(capped)).toMatchObject({ status: 'failed' })
+    expect(byPhone.get(oldCap)).toMatchObject({ status: 'failed' })
     expect(byPhone.get(otherError)?.status).toBe('sent')
     expect(byPhone.get(fine)?.status).toBe('sent')
-    // Skipped recipients are not counted as failures.
-    expect(await broadcast(broadcastId)).toMatchObject({ status: 'sent', sent_count: 2, failed_count: 0 })
+    // Skipped recipients show and count as failed.
+    expect(await broadcast(broadcastId)).toMatchObject({ status: 'sent', sent_count: 2, failed_count: 3 })
   })
 
   it('marks many skipped recipients in a few bulk updates, not one per recipient', async () => {
@@ -455,7 +455,7 @@ describe('delivery guard', () => {
 
     expect(result).toMatchObject({ enqueued: 0, guarded: 50 })
     expect(recipientUpdates).toBeLessThanOrEqual(2)
-    expect((await recipients(broadcastId)).every((r) => r.status === 'cancelled')).toBe(true)
+    expect((await recipients(broadcastId)).every((r) => r.status === 'failed')).toBe(true)
   })
 
   it('a broadcast where every recipient is skipped is finalized instead of stuck in sending', async () => {
@@ -466,7 +466,8 @@ describe('delivery guard', () => {
     const result = await processCampaign(campaignJob(broadcastId))
     expect(result).toMatchObject({ enqueued: 0, guarded: 1 })
     expect(metaSend).not.toHaveBeenCalled()
-    expect((await broadcast(broadcastId)).status).toBe('sent')
+    // Every recipient skipped → every recipient failed → broadcast failed.
+    expect(await broadcast(broadcastId)).toMatchObject({ status: 'failed', failed_count: 1 })
   })
 })
 
