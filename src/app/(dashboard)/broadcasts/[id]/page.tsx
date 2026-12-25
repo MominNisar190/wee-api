@@ -36,6 +36,7 @@ import {
   ArchiveRestore,
   XCircle,
   Play,
+  UserX,
 } from 'lucide-react';
 import {
   estimateSeconds,
@@ -167,6 +168,8 @@ export default function BroadcastDetailPage() {
   const [archiving, setArchiving] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [deletingFailed, setDeletingFailed] = useState(false);
+  const [confirmDeleteFailed, setConfirmDeleteFailed] = useState(false);
 
   const [starting, setStarting] = useState(false);
 
@@ -191,6 +194,34 @@ export default function BroadcastDetailPage() {
   }
 
   const isArchived = broadcast?.status === 'archived';
+
+  async function handleDeleteFailed() {
+    setDeletingFailed(true);
+    try {
+      const supabase = createClient();
+      // Collect contact_ids from failed recipients of this broadcast.
+      const failedRecs = recipients.filter((r) => r.status === 'failed' && r.contact_id);
+      const contactIds = [...new Set(failedRecs.map((r) => r.contact_id as string))];
+      if (contactIds.length === 0) { toast.info('No failed contacts to delete.'); return; }
+
+      // Delete in chunks of 100 to stay within URL limits.
+      const CHUNK = 100;
+      let deleted = 0;
+      for (let i = 0; i < contactIds.length; i += CHUNK) {
+        const { error } = await supabase
+          .from('contacts')
+          .delete()
+          .in('id', contactIds.slice(i, i + CHUNK));
+        if (error) { toast.error(`Delete failed: ${error.message}`); return; }
+        deleted += Math.min(CHUNK, contactIds.length - i);
+      }
+      toast.success(`${deleted} failed contact${deleted === 1 ? '' : 's'} deleted.`);
+      fetchData(true);
+    } finally {
+      setDeletingFailed(false);
+      setConfirmDeleteFailed(false);
+    }
+  }
   const canCancel = ['queued', 'scheduled', 'sending', 'paused'].includes(broadcast?.status ?? '');
 
   async function handleCancel() {
@@ -486,6 +517,42 @@ export default function BroadcastDetailPage() {
             <><Archive className="h-3.5 w-3.5" /> Archive</>
           )}
         </Button>
+
+        {/* Delete failed contacts button */}
+        {broadcast.failed_count > 0 && broadcast.status !== 'sending' && (
+          confirmDeleteFailed ? (
+            <div className="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-sm">
+              <span className="text-amber-300">Delete {broadcast.failed_count} failed contact{broadcast.failed_count === 1 ? '' : 's'}?</span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirmDeleteFailed(false)}
+                disabled={deletingFailed}
+                className="h-7 border-slate-700 bg-transparent text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                onClick={handleDeleteFailed}
+                disabled={deletingFailed}
+                className="h-7 bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {deletingFailed ? <><Loader2 className="h-3 w-3 animate-spin" /> Deleting…</> : 'Confirm'}
+              </Button>
+            </div>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirmDeleteFailed(true)}
+              className="border-amber-500/30 bg-transparent text-amber-400 hover:bg-amber-500/10"
+            >
+              <UserX className="h-3.5 w-3.5" />
+              Delete Failed Contacts
+            </Button>
+          )
+        )}
 
         {/* Delete button */}
         {confirmDelete ? (
